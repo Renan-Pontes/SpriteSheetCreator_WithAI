@@ -8,7 +8,6 @@
  * todo o DOM é construído com createElement/textContent.
  */
 
-import { AnimationPlayer } from './preview.js';
 import { RigViewer, BoneEditor, withVersion } from './rig-viewer.js';
 
 const POLL_INTERVAL_MS = 700;
@@ -34,7 +33,6 @@ const state = {
   flipX: false,
   flipY: false,
   animations: [],
-  player: null,
   rigViewer: null,
   boneEditor: null,
   currentProject: null, // slug do projeto exibido no resultado (para POST do rig)
@@ -943,17 +941,6 @@ function showResult(result, opts = {}) {
 
   const section = $('section-result');
   section.classList.remove('hidden');
-
-  // player de animação
-  if (!state.player) state.player = new AnimationPlayer($('player-container'));
-  state.player
-    .setFrames((result.frame_urls || []).map((url) => v(url)))
-    .catch((err) => showToast(err.message));
-
-  // spritesheet
-  const sheet = $('result-spritesheet');
-  if (result.spritesheet_url) sheet.src = v(result.spritesheet_url);
-  else sheet.removeAttribute('src');
 
   // downloads
   const downloads = $('download-links');
