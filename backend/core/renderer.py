@@ -276,6 +276,11 @@ def render_pose(rig: dict, parts_images: dict, pose: dict, root_offset,
 
     drawn = []
     for part in rig.get("parts", []):
+        # PARTE 5.5: a camada oculta (rig editor) nunca é desenhada — vale no
+        # canvas do estúdio e no export. NÃO confundir com os swaps da animação
+        # (que ocultam por keyframe); ``hidden`` é estado do rig, aplicado sempre.
+        if part.get("hidden"):
+            continue
         bone = part.get("bone")
         if bone not in fk:
             continue  # unknown bone or cycle: skip the part, don't crash

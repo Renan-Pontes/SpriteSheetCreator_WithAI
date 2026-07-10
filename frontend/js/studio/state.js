@@ -484,6 +484,8 @@ export const studio = {
         pivot_y: Number(p.pivot_y) || 0,
         z: Number(p.z) || 0,
         default: p.default !== false,
+        // PARTE 5.5: visibilidade de camada (ausente/false = visível).
+        hidden: p.hidden === true,
       })) : [];
 
     // exatamente uma default por bone que tenha parts
@@ -756,6 +758,7 @@ export const studio = {
    *   keyframe-set/-del/-move {bone, f, ...} | root-key {f, x, y}
    *   swap-set/-del {bone, f, part}
    *   bone-add/-del/-rename/-move | part-add/-del/-default
+   *   part-z {name, z} | parts-reorder {order} | part-visibility {name, hidden}
    *   anim-props {fps?, length?}   (+ interno: rig-init {bones, parts, masks})
    * Retorna true se a action foi aplicada (e empilhada para undo).
    */
@@ -1184,6 +1187,47 @@ export const studio = {
         return true;
       }
 
+      /* ---------- camadas (z-index / visibilidade) — PARTE 5 ---------- */
+      // Escolha de design (5.2): DUAS formas de action, ambas com undo simples.
+      //  - `part-z {name, z}`: define o z inteiro de UMA part; undo guarda o z
+      //    anterior em action.prev. Usada para ajustes pontuais.
+      //  - `parts-reorder {order: [names asc-z]}`: reescreve os z de TODAS as
+      //    parts de forma densa (0..N-1) numa única entrada atômica; undo
+      //    restaura o snapshot {name, z} de todas as parts (action.prev). É a
+      //    forma usada pelo arrasto e pelos atalhos ▲/▼ do painel Camadas,
+      //    porque uma reordenação vira UM passo de undo e nunca deixa empates
+      //    ou buracos nos z.
+      case 'part-z': {
+        const part = this._part(action.name);
+        if (!part) return false;
+        if (!isRedo) action.prev = part.z;
+        part.z = Math.round(Number(action.z) || 0);
+        return true;
+      }
+
+      case 'parts-reorder': {
+        if (!this.rig) return false;
+        const order = Array.isArray(action.order) ? action.order : [];
+        if (order.length === 0) return false;
+        if (!isRedo) {
+          action.prev = this.rig.parts.map((p) => ({ name: p.name, z: p.z }));
+        }
+        // z densos e crescentes na ordem recebida (index 0 = fundo/menor z).
+        order.forEach((name, i) => {
+          const part = this._part(name);
+          if (part) part.z = i;
+        });
+        return true;
+      }
+
+      case 'part-visibility': {
+        const part = this._part(action.name);
+        if (!part) return false;
+        if (!isRedo) action.prev = Boolean(part.hidden);
+        part.hidden = Boolean(action.hidden);
+        return true;
+      }
+
       /* ---------- propriedades da animação ---------- */
       case 'anim-props': {
         if (!anim) return false;
@@ -1438,6 +1482,28 @@ export const studio = {
         return;
       }
 
+      /* ---------- camadas (z-index / visibilidade) — PARTE 5 ---------- */
+      case 'part-z': {
+        const part = this._part(action.name);
+        if (part && action.prev !== undefined) part.z = action.prev;
+        return;
+      }
+
+      case 'parts-reorder': {
+        if (!Array.isArray(action.prev)) return;
+        for (const { name, z } of action.prev) {
+          const part = this._part(name);
+          if (part) part.z = z;
+        }
+        return;
+      }
+
+      case 'part-visibility': {
+        const part = this._part(action.name);
+        if (part) part.hidden = Boolean(action.prev);
+        return;
+      }
+
       case 'anim-props': {
         if (!anim || !action.before) return;
         anim.fps = action.before.fps;
@@ -1553,13 +1619,19 @@ export const studio = {
         length: Math.round(b.length * 100) / 100,
         angle: Math.round(b.angle * 100) / 100,
       })),
-      parts: this.rig.parts.map((p) => ({
-        name: p.name,
-        bone: p.bone,
-        source: p.source,
-        z: p.z,
-        default: Boolean(p.default),
-      })),
+      parts: this.rig.parts.map((p) => {
+        const out = {
+          name: p.name,
+          bone: p.bone,
+          source: p.source,
+          z: p.z,
+          default: Boolean(p.default),
+        };
+        // PARTE 5.5: só envia hidden quando true (ausente = visível) — o
+        // backend preserva o campo no skeleton.json v2 e o render pula a part.
+        if (p.hidden) out.hidden = true;
+        return out;
+      }),
       masks,
       deleted_parts: [...this._savedParts].filter((n) => !currentParts.has(n)),
       deleted_bones: [...this._savedBones].filter((n) => !currentBones.has(n)),

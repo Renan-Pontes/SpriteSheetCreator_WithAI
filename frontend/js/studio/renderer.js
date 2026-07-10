@@ -288,6 +288,11 @@ export function drawPose(ctx, rig, imageEls, fk, visible, opts = {}) {
     .sort((a, b) => ((a[0].z || 0) - (b[0].z || 0)) || (a[1] - b[1]));
 
   for (const [part] of order) {
+    // PARTE 5.5: a camada oculta (`hidden` no rig) NUNCA é desenhada — vale no
+    // canvas do estúdio, no onion skin da timeline e em qualquer chamador de
+    // drawPose (mesma regra do backend render_pose). Estado do rig (editor),
+    // aplicado sempre; não se confunde com os swaps por keyframe da animação.
+    if (part.hidden) continue;
     const boneName = part.bone;
     const w = world[boneName];
     if (!w) continue;

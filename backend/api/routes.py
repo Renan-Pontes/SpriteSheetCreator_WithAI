@@ -985,6 +985,9 @@ def _validate_rig_payload(payload: dict, project_dir, size: int) -> tuple:
             )
         z = _jint(raw.get("z", 0), f"z da part {part_name}", -1000, 1000)
         is_default = bool(raw.get("default", False))
+        # PARTE 5.5: visibilidade da camada (ausente/false = visível). Só é
+        # gravado quando true; render_pose/render_animation pulam a part.
+        is_hidden = bool(raw.get("hidden", False))
         # NOTE: "image"/"mask" paths are server-controlled — set on recut
         # (new masks) or inherited from the current rig, never client-sent.
         part = {
@@ -994,6 +997,8 @@ def _validate_rig_payload(payload: dict, project_dir, size: int) -> tuple:
             "z": z,
             "default": is_default,
         }
+        if is_hidden:
+            part["hidden"] = True
         # Derived fields are optional in the payload (recomputed on recut);
         # pass them through when provided so unchanged parts keep geometry.
         for field in ("width", "height", "offset_x", "offset_y", "pivot_x", "pivot_y"):

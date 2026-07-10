@@ -934,3 +934,98 @@ bom:
 state.js, painter.js, timeline.js, renderer.js, anim-io.js já escritos permanecem (só ajustes
 pontuais se um dono precisar — declare). O backend PRO (pixelize/exporters/trainer/generator/
 routes/jobs) NÃO é reescrito; o integrador o VERIFICA ponta a ponta.
+
+---
+
+# PARTE 5 — Camadas com Z-index (multi-imagem no mesmo canvas)
+
+Problema (relatado pelo usuário): não dá para trabalhar com múltiplas imagens no mesmo canvas.
+Hoje o canvas mostra UMA imagem por vez em Modelagem (fonte da part ativa) e em Rigging
+(uma imagem a 0.85). As parts já têm `z` (ordem de desenho) e `renderer.js`/`renderer.py` já
+ORDENAM por z, mas o z não é editável e os modos de edição não compõem as várias imagens.
+
+Solução (escolha do usuário): "Z-index para todas as camadas e bones; um índice para as
+camadas selecionadas também." Ou seja: tratar cada part como uma CAMADA com z editável, compor
+todas as imagens no canvas e permitir reordenar a camada selecionada.
+
+## 5.1 Composição multi-imagem no canvas (todos os modos mostram o personagem montado)
+
+- Animação (pose): já compõe todas as parts via `drawPose` (ordenado por z). Manter.
+- Rigging (bones): em vez de desenhar uma única imagem a 0.85, desenhar o PERSONAGEM MONTADO
+  (todas as parts em pose de descanso, via `drawPose` com FK de descanso) a ~0.9 de alpha e
+  então o esqueleto por cima.
+- Modelagem (paint): desenhar o personagem montado (todas as parts, descanso) ESMAECIDO (~0.35)
+  como contexto; por cima, a imagem-fonte da part ativa em opacidade cheia (para pintar); por
+  cima, o overlay da máscara e o cursor. Assim vê-se todas as imagens juntas, mas pinta-se na
+  imagem ativa.
+- FK de descanso = pose vazia (todos os bones rotDelta 0, scale 1, root (0,0)) via `computeFK`.
+  Se a composição falhar (sem parts), cair no comportamento antigo (imagem única) sem quebrar.
+
+## 5.2 Z-index editável (ação + undo)
+
+- Nova action em `state.js` `applyAction`: `part-z` `{name, z}` — define o z inteiro da part;
+  `_revertImpl` restaura o z anterior (guardar em `action.prev`). Marca `dirty.rig`.
+- Reordenar = trocar z com o vizinho: helper que, ao mover uma part para frente/trás, NORMALIZA
+  todos os z das parts para inteiros densos 0..N-1 (ordem estável atual) e então troca a part
+  com a vizinha na direção pedida. Evita empates/buracos. Implementar como uma única action
+  atômica `part-z` na part movida (ou `parts-reorder` `{order: [names...]}` que grava os z de
+  todas — escolher a forma com undo mais simples; documentar no código).
+- PUT rig já persiste `z` (parte do metadado da part em skeleton.json v2). Garantir que o
+  merge no backend NÃO descarta z. `render_pose`/export já respeitam z.
+
+## 5.3 Painel "Camadas" (área Modelagem)
+
+- Novo painel na área Modelagem (#ws-modelagem), abaixo de "Parts do bone" ou no lugar dela:
+  lista TODAS as parts do rig ordenadas por z DECRESCENTE (frente no topo). Cada linha:
+  chip de cor (`partColor` pelo índice), nome da part, bone, imagem-fonte, valor de z, olho de
+  visibilidade (5.5) e seleção (clicar seleciona part+bone e ativa o pincel).
+- **REORDENAÇÃO POR ARRASTO (obrigatório — é a interação principal):** cada linha é ARRASTÁVEL;
+  arrastar uma camada e soltar sobre/entre outras muda a ordem de desenho (z), igual ao arrasto
+  da árvore de bones já existente (draggable + dragstart/dragover/drop, com realce da posição
+  onde vai cair e cursor grab/grabbing). Soltar reescreve os z conforme a nova ordem numa única
+  action atômica (ver 5.2) e é desfazível. Com muitas camadas, ▲/▼ sozinho seria inviável —
+  manter ▲/▼ só como atalho acessível OPCIONAL; o ARRASTO é o caminho principal e precisa ficar
+  fluido.
+- Linha selecionada destacada; camada oculta esmaecida. Atualiza em open/change/selection.
+  Container criado em studio.js dentro de #ws-modelagem (ou id fixo no index.html).
+
+## 5.4 Donos
+
+Frontend: studio.js (composição + painel Camadas), state.js (action part-z/parts-reorder +
+undo), studio.css (estilos), index.html só se precisar de container fixo. Backend: só
+verificação de que PUT rig preserva z (ajustar routes.py/rig2.py se necessário). Sem mudança
+de formato de arquivo.
+
+## 5.5 Visibilidade por camada (toggle) — adicionado
+
+Cada part ganha um flag de visibilidade editável (esconder/mostrar a camada):
+- Formato: campo opcional `"hidden": true` na part do skeleton.json v2 (ausente/false = visível).
+  Persistido no PUT rig; render (drawPose no frontend e render_pose/render_animation no backend)
+  PULA parts com `hidden` true — vale também no export. Não confundir com `swaps` da animação
+  (que oculta por keyframe); `hidden` é estado do rig (editor), aplicado sempre.
+- Action `part-visibility` `{name, hidden}` em state.js applyAction + undo (guarda o valor
+  anterior); marca dirty.rig.
+- UI: no painel "Camadas" (5.3), cada linha ganha um botão de olho (👁 / visível vs riscado /
+  oculto) que alterna a visibilidade daquela camada. Camadas ocultas aparecem esmaecidas na
+  lista. O toggle vale no canvas (todas as áreas) e no export.
+
+---
+
+# PARTE 6 — Assets (rodada futura; princípio de arquitetura registrado)
+
+Definição do usuário: cada imagem adicionada é um ASSET independente (espada, item, chapéu…).
+Cada asset é uma CAMADA com bones e partes PRÓPRIOS (pintados da imagem dele), vive no MESMO
+canvas dos outros e todos COMPARTILHAM o mesmo `root`.
+
+Princípio: o modelo de dados atual já suporta — o rig é uma árvore de bones única sob `root`,
+e cada part referencia uma imagem-fonte. Um asset é simplesmente uma SUBÁRVORE de bones
+(parentada ao `root`, ou a um bone como a mão para acompanhar o braço) com suas parts vindas
+da imagem do asset. NÃO introduzir um formato separado de "asset" — é convenção + conveniência
+de importação sobre o esqueleto único existente. As camadas/z-index/visibilidade (PARTE 5) já
+valem por part, portanto funcionam entre assets sem mudança.
+
+A implementar (tarefa da sessão): arrastar uma imagem da coleção para o canvas CRIA o asset —
+bone(s) + parte(s) da imagem, parentados ao `root` (ou a um bone escolhido), posicionável e
+escalável no canvas; opcionalmente agrupar por asset no painel de bones/camadas (ex.: prefixo
+ou grupo colapsável). Compartilhar o root garante que mover/animar o conjunto mantém os assets
+juntos.

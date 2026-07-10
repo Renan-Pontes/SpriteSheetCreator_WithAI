@@ -424,6 +424,108 @@ body.studio-open .app-footer { display: none; }
 }
 .studio-part-row .btn-small { padding: 0.1rem 0.4rem; font-size: 0.8rem; }
 
+/* ---------- painel "Camadas" (PARTE 5.3) ---------- */
+.studio-layers-hint { margin: 0.1rem 0 0.35rem; }
+.studio-layers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-height: 40px;
+}
+.studio-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  cursor: grab;
+}
+.studio-layer-row:hover { border-color: var(--muted); }
+.studio-layer-row.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.studio-layer-row.dragging { opacity: 0.45; cursor: grabbing; }
+/* realce da posição onde a camada vai cair */
+.studio-layer-row.drop-before { box-shadow: 0 -2px 0 0 var(--accent); }
+.studio-layer-row.drop-after { box-shadow: 0 2px 0 0 var(--accent); }
+/* camada oculta: esmaecida */
+.studio-layer-row.layer-hidden { opacity: 0.5; }
+.studio-layer-row.layer-hidden .studio-layer-name { text-decoration: line-through; }
+
+.studio-layer-grip {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: grab;
+  user-select: none;
+}
+.studio-layer-chip {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.studio-layer-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0.1rem 0.15rem;
+  cursor: pointer;
+}
+.studio-layer-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--text);
+}
+.studio-layer-meta {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.62rem;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.studio-layer-z {
+  flex: none;
+  font-size: 0.62rem;
+  color: var(--muted);
+  font-family: var(--mono);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 0 0.4em;
+}
+.studio-layer-row .btn-small { padding: 0.05rem 0.3rem; font-size: 0.75rem; }
+.studio-layer-move { line-height: 1; }
+.studio-layer-eye { position: relative; }
+/* olho riscado quando a camada está oculta */
+.studio-layer-eye.off { opacity: 0.6; }
+.studio-layer-eye.off::after {
+  content: "";
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 50%;
+  height: 2px;
+  background: var(--danger);
+  transform: rotate(-20deg);
+  border-radius: 2px;
+}
+
 /* ---------- timeline / modal (containers da frente B) ---------- */
 #studio-timeline {
   flex: none;

@@ -46,6 +46,7 @@ function notifyView() {
 }
 
 let drag = null;          // gesto em andamento no canvas
+let layerDragName = null; // part sendo arrastada no painel Camadas (5.3)
 let armNewBone = false;   // próximo clique no canvas cria um bone
 let pointerWorld = null;  // último ponto (mundo) p/ cursor do pincel
 let pickedImage = 'base'; // imagem selecionada no painel direito (source de novas parts)
@@ -275,6 +276,64 @@ function computeFKSafe(pose, root) {
 }
 
 /* ------------------------------------------------------------------ */
+/* composição multi-imagem (PARTE 5.1) + visibilidade de camada (5.5)   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Deriva de um mapa `visible` (dos swaps do frame) um novo mapa que também
+ * OCULTA os bones cuja part atualmente visível está marcada `hidden` no rig.
+ * Assim `drawPose` (que recebe o rig completo) pula as camadas ocultas sem
+ * precisar de alteração — o bone recebe visible=null. hidden é estado do rig
+ * (editor), aplicado sempre; não se confunde com os swaps da animação.
+ */
+function applyHiddenToVisible(visible) {
+  const out = { ...(visible || {}) };
+  if (!studio.rig) return out;
+  const byBone = new Map();
+  for (const p of studio.rig.parts) {
+    if (!byBone.has(p.bone)) byBone.set(p.bone, []);
+    byBone.get(p.bone).push(p);
+  }
+  for (const [bone, parts] of byBone) {
+    let shownName;
+    if (Object.prototype.hasOwnProperty.call(out, bone)) {
+      shownName = out[bone];
+    } else {
+      const def = parts.find((p) => p.default) || parts[0];
+      shownName = def ? def.name : null;
+    }
+    if (shownName == null) continue;
+    const shown = parts.find((p) => p.name === shownName);
+    if (shown && shown.hidden) out[bone] = null;
+  }
+  return out;
+}
+
+/** Há ao menos uma part com imagem recortada carregada? (senão: fallback). */
+function hasPartImages() {
+  return Boolean(studio.rig) && studio.rig.parts.some((p) => studio.partImages[p.name]);
+}
+
+/**
+ * Desenha o PERSONAGEM MONTADO em pose de descanso (todas as variantes
+ * default, respeitando `hidden`) via drawPose com FK de descanso (pose vazia
+ * = rotDelta 0, scale 1, root (0,0)). Retorna true se a composição foi
+ * tentada. O chamador decide o alpha e o fallback quando não há parts.
+ */
+function drawRestMontage(ctx, alpha) {
+  if (!hasPartImages()) return false;
+  const fk = computeFKSafe({}, { x: 0, y: 0 });
+  const visible = applyHiddenToVisible({});
+  try {
+    drawPose(ctx, studio.rig, studio.partImages, fk, visible, { alpha });
+    return true;
+  } catch (err) {
+    console.error('montagem (drawPose) falhou:', err);
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* desenho                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -318,7 +377,8 @@ function renderPoseMode(ctx) {
   const { pose, root, visible } = currentPoseWithDrag();
   const fk = computeFKSafe(pose, root);
   try {
-    drawPose(ctx, studio.rig, studio.partImages, fk, visible, { alpha: 1 });
+    // PARTE 5.5: camadas ocultas somem também na Animação.
+    drawPose(ctx, studio.rig, studio.partImages, fk, applyHiddenToVisible(visible), { alpha: 1 });
   } catch (err) {
     console.error('drawPose falhou:', err);
   }
@@ -357,11 +417,17 @@ function paintSourceId() {
 }
 
 function renderPaintMode(ctx) {
+  // PARTE 5.1: personagem montado ESMAECIDO (~0.35) como contexto de TODAS as
+  // imagens; por cima, a imagem-fonte da part ativa em opacidade cheia (para
+  // pintar); por cima, o overlay da máscara e o cursor. Fallback: sem parts,
+  // só a imagem-fonte (comportamento antigo).
+  const montaged = drawRestMontage(ctx, 0.35);
+
   const sourceId = paintSourceId();
   const img = studio.imageEls[sourceId];
   if (img) {
     ctx.drawImage(img, 0, 0);
-  } else {
+  } else if (!montaged) {
     ctx.save();
     ctx.fillStyle = '#9a9ab4';
     ctx.font = `${16 / view.scale}px sans-serif`;
@@ -387,12 +453,17 @@ function boneDisplayGeom(bone) {
 }
 
 function renderBonesMode(ctx) {
-  const img = studio.imageEls[paintSourceId()] || studio.imageEls.base;
-  if (img) {
-    ctx.save();
-    ctx.globalAlpha = 0.85;
-    ctx.drawImage(img, 0, 0);
-    ctx.restore();
+  // PARTE 5.1: no Rigging, compõe o PERSONAGEM MONTADO (todas as parts em
+  // descanso, respeitando hidden) a ~0.9 de alpha; o esqueleto vem por cima.
+  // Fallback seguro: imagem única a 0.85 enquanto não há parts recortadas.
+  if (!drawRestMontage(ctx, 0.9)) {
+    const img = studio.imageEls[paintSourceId()] || studio.imageEls.base;
+    if (img) {
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.drawImage(img, 0, 0);
+      ctx.restore();
+    }
   }
 
   ctx.save();
@@ -1296,6 +1367,30 @@ function buildRightPanel() {
   partsTitle.textContent = 'Parts do bone';
   el.partsList = document.createElement('div');
   el.partsList.className = 'studio-parts-list';
+
+  // Painel "Camadas" (PARTE 5.3): TODAS as parts como camadas com z editável.
+  const layersTitle = document.createElement('h3');
+  layersTitle.textContent = 'Camadas';
+  layersTitle.title = 'Todas as parts ordenadas por z (frente no topo). Arraste para reordenar.';
+  el.layersHint = document.createElement('p');
+  el.layersHint.className = 'hint studio-layers-hint';
+  el.layersHint.textContent = 'Arraste para reordenar (frente no topo); 👁 oculta a camada.';
+  el.layersList = document.createElement('div');
+  el.layersList.className = 'studio-layers-list';
+  // soltar no espaço vazio (após a última linha) = enviar a camada para o fundo
+  el.layersList.addEventListener('dragover', (e) => {
+    if (!layerDragName) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  });
+  el.layersList.addEventListener('drop', (e) => {
+    if (!layerDragName) return;
+    // só trata o drop "no vazio" (linhas têm seu próprio handler que para a propagação)
+    e.preventDefault();
+    const dragged = layerDragName;
+    clearLayerDropMarkers();
+    reorderToEnd(dragged);
+  });
   el.btnNewPart = button('+ Nova part', 'btn btn-outline btn-small', () => {
     const bone = studio.selection.bone;
     if (!bone) {
@@ -1318,7 +1413,8 @@ function buildRightPanel() {
   // Modelagem: selecionar e pintar bones existentes — sem criar novos aqui
   // (a criação de bones/parts fica na aba Rigging). btnNewPart continua criado
   // acima só para renderPartsPanel referenciá-lo, mas não é anexado.
-  panel.append(imgTitle, el.imagesList, uploadBox, paintBonesTitle, el.paintBonesList, partsTitle, el.partsList);
+  panel.append(imgTitle, el.imagesList, uploadBox, paintBonesTitle, el.paintBonesList,
+    partsTitle, el.partsList, layersTitle, el.layersHint, el.layersList);
 }
 
 function renderImagesPanel() {
@@ -1391,6 +1487,183 @@ function renderPartsPanel() {
     row.append(chip, pick, srcTag, btnDefault, btnDel);
     el.partsList.appendChild(row);
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* painel "Camadas" (PARTE 5.3) — z editável por arrasto + visibilidade  */
+/* ------------------------------------------------------------------ */
+
+/** Parts ordenadas FRENTE -> FUNDO (z desc; desempate estável pela ordem do
+ *  rig, do mais-frente ao menos): espelha a ordem real de desenho de drawPose
+ *  (z asc + index asc => frontmost = maior z, maior index). */
+function currentDisplayOrder() {
+  if (!studio.rig) return [];
+  return studio.rig.parts
+    .map((part, index) => ({ part, index }))
+    .sort((a, b) => (b.part.z - a.part.z) || (b.index - a.index))
+    .map((e) => e.part);
+}
+
+/** Despacha uma reordenação atômica (parts-reorder) a partir de uma lista em
+ *  ordem de EXIBIÇÃO (frente->fundo). O contrato pede z densos 0..N-1: o
+ *  índice 0 (fundo) recebe z 0, então a ordem ascendente = reverso da exibição. */
+function dispatchReorderFromDisplay(displayList) {
+  const order = displayList.map((p) => p.name).reverse();
+  // Não sujar o rig nem empilhar undo se a ordem não mudou (ex.: soltar no
+  // mesmo lugar).
+  const current = currentDisplayOrder().map((p) => p.name).reverse();
+  if (order.length === current.length && order.every((n, i) => n === current[i])) return;
+  studio.applyAction({ type: 'parts-reorder', order });
+}
+
+/** Move uma camada para frente (delta -1, sobe na lista) ou para trás
+ *  (delta +1) — atalho acessível ▲/▼; usa parts-reorder (uma entrada de undo). */
+function moveLayer(partName, delta) {
+  const list = currentDisplayOrder();
+  const i = list.findIndex((p) => p.name === partName);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  const tmp = list[i];
+  list[i] = list[j];
+  list[j] = tmp;
+  dispatchReorderFromDisplay(list);
+}
+
+/** Reordena por ARRASTO: insere `draggedName` antes/depois de `targetName`. */
+function reorderByDrop(draggedName, targetName, before) {
+  if (!draggedName || draggedName === targetName) return;
+  const list = currentDisplayOrder();
+  const from = list.findIndex((p) => p.name === draggedName);
+  if (from < 0) return;
+  const [moved] = list.splice(from, 1);
+  let ti = list.findIndex((p) => p.name === targetName);
+  if (ti < 0) return;
+  if (!before) ti += 1;
+  list.splice(ti, 0, moved);
+  dispatchReorderFromDisplay(list);
+}
+
+/** Solta no espaço vazio da lista = enviar a camada para o FUNDO. */
+function reorderToEnd(draggedName) {
+  const list = currentDisplayOrder();
+  const from = list.findIndex((p) => p.name === draggedName);
+  if (from < 0) return;
+  const [moved] = list.splice(from, 1);
+  list.push(moved); // último da exibição = fundo
+  dispatchReorderFromDisplay(list);
+}
+
+function clearLayerDropMarkers() {
+  if (!el.layersList) return;
+  el.layersList.querySelectorAll('.drop-before, .drop-after')
+    .forEach((n) => n.classList.remove('drop-before', 'drop-after'));
+}
+
+function renderLayersPanel() {
+  if (!built || !studio.rig || !el.layersList) return;
+  el.layersList.replaceChildren();
+  const list = currentDisplayOrder();
+  el.layersHint.classList.toggle('hidden', list.length === 0);
+  if (list.length === 0) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Sem camadas ainda. Selecione um bone e pinte a máscara para criar parts.';
+    el.layersList.appendChild(hint);
+    return;
+  }
+
+  list.forEach((part, displayIdx) => {
+    const rigIndex = studio.rig.parts.indexOf(part);
+    const row = document.createElement('div');
+    row.className = 'studio-layer-row';
+    row.classList.toggle('selected', studio.selection.part === part.name);
+    row.classList.toggle('layer-hidden', Boolean(part.hidden));
+    row.dataset.part = part.name;
+    row.draggable = true;
+
+    row.addEventListener('dragstart', (e) => {
+      layerDragName = part.name;
+      e.dataTransfer.setData('text/plain', part.name);
+      e.dataTransfer.effectAllowed = 'move';
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => {
+      layerDragName = null;
+      row.classList.remove('dragging');
+      clearLayerDropMarkers();
+    });
+    row.addEventListener('dragover', (e) => {
+      if (!layerDragName || layerDragName === part.name) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      const rect = row.getBoundingClientRect();
+      const before = (e.clientY - rect.top) < rect.height / 2;
+      clearLayerDropMarkers();
+      row.classList.add(before ? 'drop-before' : 'drop-after');
+    });
+    row.addEventListener('dragleave', () => {
+      row.classList.remove('drop-before', 'drop-after');
+    });
+    row.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dragged = layerDragName || e.dataTransfer.getData('text/plain');
+      const rect = row.getBoundingClientRect();
+      const before = (e.clientY - rect.top) < rect.height / 2;
+      clearLayerDropMarkers();
+      reorderByDrop(dragged, part.name, before);
+    });
+
+    const grip = document.createElement('span');
+    grip.className = 'studio-layer-grip';
+    grip.textContent = '⠿';
+    grip.title = 'Arraste para reordenar';
+
+    const chip = document.createElement('span');
+    chip.className = 'studio-layer-chip';
+    chip.style.background = partColor(rigIndex);
+
+    const info = document.createElement('button');
+    info.type = 'button';
+    info.className = 'studio-layer-info';
+    const nm = document.createElement('span');
+    nm.className = 'studio-layer-name';
+    nm.textContent = part.name;
+    const meta = document.createElement('span');
+    meta.className = 'studio-layer-meta';
+    meta.textContent = `${part.bone} · ${part.source}`;
+    info.append(nm, meta);
+    info.title = `Selecionar e pintar "${part.name}"`;
+    info.addEventListener('click', () => {
+      studio.select(part.bone, part.name);
+      studio.setMode('paint');
+    });
+
+    const zTag = document.createElement('span');
+    zTag.className = 'studio-layer-z';
+    zTag.textContent = `z${part.z}`;
+    zTag.title = 'Ordem de desenho (z)';
+
+    // ▲/▼ atalho acessível OPCIONAL (o arrasto é o caminho principal)
+    const up = button('▲', 'btn btn-ghost btn-small studio-layer-move',
+      () => moveLayer(part.name, -1), 'Trazer para frente');
+    up.disabled = displayIdx === 0;
+    const down = button('▼', 'btn btn-ghost btn-small studio-layer-move',
+      () => moveLayer(part.name, 1), 'Enviar para trás');
+    down.disabled = displayIdx === list.length - 1;
+
+    // olho de visibilidade (PARTE 5.5)
+    const eye = button('👁', `btn btn-ghost btn-small studio-layer-eye${part.hidden ? ' off' : ''}`,
+      () => studio.applyAction({ type: 'part-visibility', name: part.name, hidden: !part.hidden }),
+      part.hidden ? 'Camada oculta — clique para mostrar' : 'Camada visível — clique para ocultar');
+    eye.dataset.hidden = part.hidden ? 'true' : 'false';
+    eye.setAttribute('aria-label',
+      part.hidden ? `Mostrar camada ${part.name}` : `Ocultar camada ${part.name}`);
+
+    row.append(grip, chip, info, zTag, up, down, eye);
+    el.layersList.appendChild(row);
+  });
 }
 
 /**
@@ -1666,6 +1939,7 @@ function buildOnce() {
     renderBonesPanel();
     renderImagesPanel();
     renderPartsPanel();
+    renderLayersPanel();
     renderPaintBonesList();
     updatePaintToolbar();
     updateCanvasCursor();
@@ -1677,6 +1951,7 @@ function buildOnce() {
     renderBonesPanel();
     renderImagesPanel();
     renderPartsPanel();
+    renderLayersPanel();
     renderPaintBonesList();
     updatePaintToolbar();
     requestRender();
@@ -1684,6 +1959,7 @@ function buildOnce() {
   studio.on('selection', () => {
     renderBonesPanel();
     renderPartsPanel();
+    renderLayersPanel();
     renderPaintBonesList();
     updatePaintToolbar();
     requestRender();
