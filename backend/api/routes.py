@@ -785,6 +785,57 @@ def _image_ids(project_dir) -> set[str]:
     return ids
 
 
+@router.delete("/projects/{project}/images/{image_id}")
+def delete_project_image(project: str, image_id: str) -> dict:
+    """Delete a collection image and every rig part painted from it
+    (contract PARTE 7.2). ``base`` cannot be deleted (400). Bones left
+    without any part remain (the user can repaint). Returns
+    ``{"ok": true, "removed_parts": [names]}``."""
+    project_dir = _resolve_project_dir(project)
+
+    if image_id == "base":
+        raise HTTPException(
+            status_code=400, detail="A imagem base não pode ser excluída."
+        )
+
+    not_found = HTTPException(status_code=404, detail="Imagem não encontrada.")
+    # Path-traversal guard: an image id is a plain slug; anything with a
+    # separator, "..", ":" etc. fails here (never reaches the filesystem).
+    if not _SLUG_RE.fullmatch(image_id or ""):
+        raise not_found
+
+    images_dir = (project_dir / "images").resolve()
+    image_path = (project_dir / "images" / f"{image_id}.png").resolve()
+    # Defense in depth: the resolved file must live directly inside images/.
+    if image_path.parent != images_dir or not image_path.is_file():
+        raise not_found
+
+    # Sync path operation: FastAPI runs it in a threadpool, so the blocking
+    # rig rewrite (PIL saves) never stalls the event loop.
+    from backend.core import rig2
+
+    # Rig cleanup first, so a failure leaves the image in place (consistent
+    # state); only then remove the image file itself.
+    try:
+        removed_parts = rig2.remove_parts_by_source(project_dir, image_id)
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Falha ao atualizar o rig ao excluir a imagem.",
+        ) from None
+
+    try:
+        image_path.unlink()
+    except FileNotFoundError:
+        pass  # already gone (race) — the rig is already cleaned up
+    except OSError:
+        raise HTTPException(
+            status_code=500, detail="Não foi possível excluir a imagem."
+        ) from None
+
+    return {"ok": True, "removed_parts": removed_parts}
+
+
 # ------------------------------------------------------------------- rig v2
 @router.get("/projects/{project}/rig")
 def get_project_rig_v2(project: str) -> dict:

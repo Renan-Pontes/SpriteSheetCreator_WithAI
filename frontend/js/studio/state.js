@@ -168,6 +168,29 @@ function maskCanvasFromPart(partImg, part, w, h) {
   return c;
 }
 
+/**
+ * Máscara = ALFA da imagem INTEIRA (PARTE 7.1). Cada pixel com alpha >= 128 na
+ * imagem `img` vira pintado (branco opaco) no canvas de máscara (tamanho do
+ * rig); o resto fica transparente. É a máscara do asset criado ao soltar uma
+ * imagem no canvas: a imagem visível toda vira a part (recortada no saveRig).
+ * A imagem é desenhada no tamanho natural (as imagens da coleção já vêm
+ * fit_to_canvas no tamanho do projeto); o que passar do canvas é descartado.
+ */
+function fullAlphaMaskCanvas(img, w, h) {
+  const c = makeCanvas(w, h);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  const data = ctx.getImageData(0, 0, c.width, c.height);
+  const p = data.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const on = p[i + 3] >= 128;
+    p[i] = p[i + 1] = p[i + 2] = 255;
+    p[i + 3] = on ? 255 : 0;
+  }
+  ctx.putImageData(data, 0, 0);
+  return c;
+}
+
 /* ------------------------------------------------------------------ */
 /* rig humanoide base (semente client-side)                            */
 /* ------------------------------------------------------------------ */
@@ -750,6 +773,90 @@ export const studio = {
     return entry;
   },
 
+  /**
+   * PARTE 7.2 — DELETE /api/projects/{slug}/images/{id}. O backend remove a
+   * imagem e TODAS as parts com source==id (reescrevendo skeleton.json); ao
+   * sucesso recarregamos imagens+rig (cache-buster) e re-renderizamos. `base`
+   * é a imagem primária e não pode ser excluída.
+   */
+  async deleteImage(id) {
+    if (!this.project) throw new Error('Nenhum projeto aberto.');
+    const imageId = String(id);
+    if (imageId === 'base') throw new Error('A imagem base não pode ser excluída.');
+    const enc = encodeURIComponent(this.project);
+    await fetchJson(`/api/projects/${enc}/images/${encodeURIComponent(imageId)}`, {
+      method: 'DELETE',
+    });
+    await this._reloadImagesAndRig();
+  },
+
+  /**
+   * Recarrega a coleção de imagens e o rig do servidor (cache-buster) mantendo
+   * a animação e o zoom atuais — usado após excluir uma imagem. Máscaras locais
+   * de parts sobreviventes são preservadas (pintura não salva não se perde); as
+   * de parts removidas somem. Segue o mesmo padrão de token de corrida de open.
+   */
+  async _reloadImagesAndRig() {
+    const token = ++this._token;
+    const enc = encodeURIComponent(this.project);
+    const bust = `?v=${Date.now()}`;
+    let images = null;
+    let rigData = null;
+    const results = await Promise.allSettled([
+      fetchJson(`/api/projects/${enc}/images${bust}`),
+      fetchJson(`/api/projects/${enc}/rig${bust}`),
+    ]);
+    if (token !== this._token) return;
+    if (results[0].status === 'fulfilled') images = results[0].value;
+    if (results[1].status === 'fulfilled') rigData = results[1].value;
+
+    this.images = Array.isArray(images) && images.length > 0
+      ? images.map((im) => ({ id: String(im.id), url: String(im.url) }))
+      : [{ id: 'base', url: `/output/${enc}/base.png` }];
+
+    const nextEls = {};
+    await Promise.all(this.images.map(async (im) => {
+      try {
+        nextEls[im.id] = await loadImage(im.url + (im.url.includes('?') ? '' : bust));
+      } catch (err) { /* imagem indisponível: segue sem ela */ }
+    }));
+    if (token !== this._token) return;
+    this.imageEls = nextEls;
+
+    // reinstala o rig; preserva máscaras locais só das parts sobreviventes
+    const keptMasks = this._masks;
+    this._setRig(rigData);
+    const valid = new Set(this.rig.parts.map((p) => p.name));
+    this._masks = new Map();
+    for (const [name, canvas] of keptMasks) {
+      if (valid.has(name)) this._masks.set(name, canvas);
+    }
+    for (const name of [...this._changedMasks]) {
+      if (!valid.has(name)) this._changedMasks.delete(name);
+    }
+    await this._loadPartAssets(bust, token);
+    if (token !== this._token) return;
+
+    // swaps da animação corrente podem referenciar parts que sumiram
+    if (this.currentAnim) {
+      for (const bone of Object.keys(this.currentAnim.swaps)) {
+        this.currentAnim.swaps[bone] = this.currentAnim.swaps[bone]
+          .filter((s) => s.part == null || valid.has(s.part));
+        if (this.currentAnim.swaps[bone].length === 0) delete this.currentAnim.swaps[bone];
+      }
+    }
+
+    // undo/redo com referências ao rig anterior ficam obsoletos
+    this._undo = this._undo.filter((a) => isAnimAction(a));
+    this._redo = [];
+    this._snapshotSaved();
+    this.dirty.rig = this._changedMasks.size > 0;
+    if (this.selection.part && !valid.has(this.selection.part)) {
+      this.select(this.selection.bone, null);
+    }
+    this._emit('change', null);
+  },
+
   /* ================= actions / undo / redo ================= */
 
   /**
@@ -810,6 +917,20 @@ export const studio = {
 
   canUndo() { return this._undo.length > 0; },
   canRedo() { return this._redo.length > 0; },
+
+  /**
+   * Há edições ESTRUTURAIS de rig (bones/parts) não salvas empilhadas para
+   * undo? Excluir uma imagem recarrega o rig autoritativo do servidor
+   * (_reloadImagesAndRig): máscaras pintadas em parts sobreviventes são
+   * preservadas, mas as mudanças de bones/parts não salvas (bone/part-add,
+   * -move, -del, -reorder, asset-add, rig-init…) seriam substituídas pelo
+   * _setRig e a pilha de undo de rig é purgada — perda silenciosa e sem
+   * como desfazer. `paint-stroke` é excluído de propósito: pintura em parts
+   * sobreviventes sobrevive ao reload. A UI usa isto para avisar antes de excluir.
+   */
+  hasUnsavedRigEdits() {
+    return this._undo.some((a) => !isAnimAction(a) && a.type !== 'paint-stroke');
+  },
 
   _markDirty(action) {
     if (isAnimAction(action)) {
@@ -1134,6 +1255,53 @@ export const studio = {
         return true;
       }
 
+      /* ---------- asset (imagem -> canvas, PARTE 7.1) ---------- */
+      // Cria a subárvore mínima de um asset numa ÚNICA action desfazível
+      // (reusa a máquina de bone/part/máscara): um bone parentado ao root com a
+      // junta no ponto do drop + uma part cuja máscara é o alfa da imagem
+      // inteira (z no topo). A imagem só é recortada de fato no saveRig normal.
+      case 'asset-add': {
+        if (!this.rig || !action.bone || !action.part) return false;
+        if (!isRedo) {
+          action.bone.name = this._uniqueBoneName(slugify(action.bone.name));
+          action.part.name = this._uniquePartName(slugify(action.part.name));
+          action.part.bone = action.bone.name;
+        }
+        const b = action.bone;
+        if (this._bone(b.name) || this._part(action.part.name)) return false;
+        const parent = (b.parent != null && this._bone(b.parent)) ? String(b.parent) : null;
+        this.rig.bones.push({
+          name: b.name,
+          parent,
+          x: Number(b.x) || 0,
+          y: Number(b.y) || 0,
+          length: Math.max(0, Number(b.length) || 0),
+          angle: Number(b.angle) || 0,
+        });
+        const p = action.part;
+        const maxZ = this.rig.parts.reduce((m, q) => Math.max(m, Number(q.z) || 0), -1);
+        this.rig.parts.push({
+          name: p.name,
+          bone: b.name,
+          source: String(p.source || 'base'),
+          image: null,
+          mask: null,
+          width: 0,
+          height: 0,
+          offset_x: 0,
+          offset_y: 0,
+          pivot_x: 0,
+          pivot_y: 0,
+          z: Number(p.z !== undefined ? p.z : maxZ + 1) || 0,
+          default: true,
+          hidden: false,
+        });
+        if (action.maskCanvas) this._masks.set(p.name, action.maskCanvas);
+        else action.maskCanvas = this.ensureMask(p.name);
+        this._touchMask(p.name);
+        return true;
+      }
+
       case 'part-del': {
         const part = this._part(action.name);
         if (!part) return false;
@@ -1450,6 +1618,19 @@ export const studio = {
         return;
       }
 
+      case 'asset-add': {
+        const partName = action.part.name;
+        const boneName = action.bone.name;
+        this.rig.parts = this.rig.parts.filter((p) => p.name !== partName);
+        this.rig.bones = this.rig.bones.filter((b) => b.name !== boneName);
+        this._masks.delete(partName);
+        this._changedMasks.delete(partName);
+        if (this.selection.bone === boneName || this.selection.part === partName) {
+          this.select(null, null);
+        }
+        return;
+      }
+
       case 'part-del': {
         this.rig.parts.splice(
           Math.min(action.partIndex, this.rig.parts.length), 0, { ...action.removedPart },
@@ -1592,6 +1773,55 @@ export const studio = {
     return this.applyAction({
       type: 'rig-init', bones: seed.bones, parts: seed.parts, masks: seed.masks,
     });
+  },
+
+  /* ================= assets (PARTE 7.1) ================= */
+
+  /** Bone raiz para pendurar novos assets: um bone "root" se existir; senão o
+   *  primeiro bone sem pai; senão null (o próprio asset vira raiz). */
+  _assetRootBoneName() {
+    if (!this.rig || this.rig.bones.length === 0) return null;
+    if (this._bone('root')) return 'root';
+    const top = this.rig.bones.find((b) => b.parent == null);
+    return top ? top.name : null;
+  },
+
+  /**
+   * PARTE 7.1 — cria um ASSET a partir de uma imagem da coleção solta no canvas:
+   * um bone novo (slug do id da imagem, único) parentado ao root, com a junta no
+   * ponto do drop (coords de mundo), length ~40 e angle -90; e uma part nova
+   * ligada a esse bone com source = a imagem e MÁSCARA = alfa da imagem inteira,
+   * z = maior z atual + 1. UMA action (asset-add), desfazível. Seleciona o asset.
+   * A part só é recortada de fato no saveRig normal (a máscara vai como base64).
+   * Retorna {bone, part} (nomes finais) ou null.
+   */
+  createAssetFromImage(imageId, worldX, worldY) {
+    if (!this.rig) return null;
+    const id = String(imageId);
+    const img = this.imageEls[id];
+    if (!img) throw new Error(`Imagem "${id}" indisponível para criar o asset.`);
+    const { width, height } = this.rig.canvas;
+    const maskCanvas = fullAlphaMaskCanvas(img, width, height);
+    const maxZ = this.rig.parts.reduce((m, p) => Math.max(m, Number(p.z) || 0), -1);
+    const base = slugify(id);
+    const action = {
+      type: 'asset-add',
+      bone: {
+        name: base,
+        parent: this._assetRootBoneName(),
+        x: Number(worldX) || 0,
+        y: Number(worldY) || 0,
+        length: 40,
+        angle: -90,
+      },
+      part: {
+        name: base, bone: base, source: id, z: maxZ + 1,
+      },
+      maskCanvas,
+    };
+    if (!this.applyAction(action)) return null;
+    this.select(action.bone.name, action.part.name);
+    return { bone: action.bone.name, part: action.part.name };
   },
 
   /* ================= gravação ================= */

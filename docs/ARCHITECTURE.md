@@ -1029,3 +1029,48 @@ bone(s) + parte(s) da imagem, parentados ao `root` (ou a um bone escolhido), pos
 escalável no canvas; opcionalmente agrupar por asset no painel de bones/camadas (ex.: prefixo
 ou grupo colapsável). Compartilhar o root garante que mover/animar o conjunto mantém os assets
 juntos.
+
+---
+
+# PARTE 7 — Arrastar imagem para o canvas (criar asset) + excluir imagem
+
+## 7.1 Arrastar imagem da coleção para o canvas = criar asset
+
+Na área Modelagem, cada card da lista de Imagens fica ARRASTÁVEL. Arrastar um card e soltar
+no #studio-canvas CRIA um asset (conforme PARTE 6): uma subárvore mínima sob o `root`.
+- Cria um bone novo (nome derivado do id da imagem, único; slug) parentado ao `root`, com a
+  junta inicial no PONTO DO DROP (coords de mundo do canvas via a transform de view existente),
+  comprimento default (~40px) e ângulo -90 (para cima).
+- Cria uma part nova ligada a esse bone, `source` = id da imagem, cuja MÁSCARA é o ALFA da
+  imagem inteira (a imagem visível toda vira a part). Gerar a máscara no cliente a partir do
+  elemento de imagem (canvas offscreen, alpha>=128) e persistir pelo fluxo normal de saveRig
+  (máscara base64). `z` = maior z atual + 1 (fica na frente). Recorte/offset resultam da
+  máscara (a part cai onde a imagem está no canvas; o bone é o handle para mover/reparentar).
+- Selecionar o novo asset (bone+part), ativar Modelagem/pintura. O asset aparece no painel de
+  Camadas e na árvore de bones. Movê-lo depois = arrastar a junta do bone em Rigging;
+  reparentar = arrastar na árvore (ex.: prender a espada na mão). Ação(ões) desfazível(is).
+- Também aceitar soltar um ARQUIVO de imagem direto no canvas: faz upload (uploadImage) e então
+  cria o asset — atalho para "trazer imagem já posicionando".
+- Feedback visual durante o arrasto (realce do canvas como drop target).
+
+Escala/rotação livre da imagem no canvas com alças fica para depois (o bone já permite mover/
+girar; scale de descanso é melhoria futura). Documentar isso.
+
+## 7.2 Excluir imagem da coleção
+
+- Botão × em cada card da lista de Imagens (menos na `base`, que é a imagem primária e não pode
+  ser excluída — desabilitar/ocultar o × nela).
+- Endpoint: DELETE `/api/projects/{slug}/images/{id}` — valida slug/id (path traversal),
+  proíbe `base` (400 pt-BR). Remove `images/<id>.png`. Remove TODAS as parts com `source==id`
+  (e suas máscaras/recortes em rig/); bones que ficarem sem parts PERMANECEM (o usuário pode
+  repintar). Reescreve skeleton.json. Retorna `{ "ok": true, "removed_parts": [nomes] }`.
+- Frontend: confirmar antes ("Excluir a imagem \"<id>\" e as N partes que a usam?"); após
+  sucesso, recarregar imagens + rig (cache-buster) e re-render dos painéis; se a imagem
+  excluída era a `pickedImage`, voltar para `base`. Toast de erro com o detail.
+
+## 7.3 Donos
+
+Frontend: studio.js (arrasto de card->canvas, criação do asset, botão excluir imagem), state.js
+(helper de criação de asset se precisar; garantir undo), studio.css. Backend: routes.py (DELETE
+image + limpeza de parts), rig2.py se precisar de helper de remoção de parts por source.
+Sem mudança de formato de arquivo.

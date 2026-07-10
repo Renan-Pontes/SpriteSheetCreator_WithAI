@@ -57,6 +57,10 @@ const alphaCache = new Map(); // partName -> {img, data, w, h}
 
 const DEG = 180 / Math.PI;
 
+// MIME custom do arrasto de um card de imagem -> canvas (PARTE 7.1). Distingue
+// o drop de um card (cria asset) de um arquivo do SO (Files) ou de texto solto.
+const IMAGE_DND_TYPE = 'application/x-spriteai-image';
+
 /* ------------------------------------------------------------------ */
 /* utilitários                                                          */
 /* ------------------------------------------------------------------ */
@@ -848,6 +852,94 @@ function onWheel(e) {
   zoomAt(e.clientX - rect.left, e.clientY - rect.top, factor);
 }
 
+/* ------------------------------------------------------------------ */
+/* arrastar imagem -> canvas = criar asset (PARTE 7.1)                  */
+/* ------------------------------------------------------------------ */
+
+/** O arrasto carrega uma imagem? (card da coleção ou arquivo do SO) */
+function dropHasImage(e) {
+  const dt = e.dataTransfer;
+  if (!dt) return false;
+  const types = dt.types ? Array.from(dt.types) : [];
+  return types.includes(IMAGE_DND_TYPE) || types.includes('Files');
+}
+
+function setCanvasDropActive(on) {
+  if (el.canvasWrap) el.canvasWrap.classList.toggle('drop-active', Boolean(on));
+}
+
+function onCanvasDragOver(e) {
+  if (!studio.rig || !dropHasImage(e)) return;
+  e.preventDefault(); // habilita o drop
+  try { e.dataTransfer.dropEffect = 'copy'; } catch (err) { /* ignora */ }
+  setCanvasDropActive(true);
+}
+
+function onCanvasDragLeave(e) {
+  // ignora a "saída" ao passar para um filho do wrap (ex.: a barra do pincel)
+  if (e.relatedTarget && el.canvasWrap && el.canvasWrap.contains(e.relatedTarget)) return;
+  setCanvasDropActive(false);
+}
+
+/** Cria o asset a partir de uma imagem já na coleção e foca Modelagem/pintura. */
+function createAssetAndFocus(imageId, wx, wy) {
+  let res;
+  try {
+    res = studio.createAssetFromImage(imageId, wx, wy);
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  if (!res) {
+    toast('Não foi possível criar o asset a partir da imagem.');
+    return;
+  }
+  pickedImage = imageId;
+  // traz o usuário para Modelagem/pintura com o novo asset selecionado
+  setArea('modelagem');
+  studio.select(res.bone, res.part);
+  toast(`Asset "${res.part}" criado. Salve para recortar a imagem "${imageId}".`, 'success');
+  requestRender();
+}
+
+async function onCanvasDrop(e) {
+  if (!studio.rig || !dropHasImage(e)) return;
+  e.preventDefault();
+  setCanvasDropActive(false);
+  const w = worldFromEvent(e); // coords de mundo do ponto do drop
+  const dt = e.dataTransfer;
+  const customId = dt.getData(IMAGE_DND_TYPE) || '';
+  const cardId = customId || dt.getData('text/plain') || '';
+  const file = dt.files && dt.files[0];
+
+  // 1) card da coleção (imagem já carregada) -> cria o asset direto
+  if (cardId && studio.imageEls[cardId]) {
+    createAssetAndFocus(cardId, w.x, w.y);
+    return;
+  }
+  // 2) arquivo de imagem do SO -> upload e então cria o asset no ponto do drop
+  if (file && /^image\//.test(file.type || '')) {
+    let entry;
+    try {
+      entry = await studio.uploadImage(file, {
+        name: file.name ? file.name.replace(/\.[^.]+$/, '') : '',
+        removeBg: true,
+      });
+    } catch (err) {
+      toast(err.message);
+      return;
+    }
+    createAssetAndFocus(entry.id, w.x, w.y);
+    return;
+  }
+  // 3) arquivo que não é imagem -> feedback claro em vez de silêncio
+  if (file) {
+    toast('Solte um arquivo de imagem.');
+    return;
+  }
+  if (customId) toast(`Imagem "${customId}" indisponível para criar o asset.`);
+}
+
 function setArmNewBone(on) {
   armNewBone = on;
   if (on) studio.setMode('bones');
@@ -1421,23 +1513,83 @@ function renderImagesPanel() {
   if (!built) return;
   el.imagesList.replaceChildren();
   for (const im of studio.images) {
+    const wrap = document.createElement('div');
+    wrap.className = 'studio-image-card-wrap';
+
     const card = button('', 'studio-image-card', () => {
       pickedImage = im.id;
       renderImagesPanel();
     });
     card.classList.toggle('selected', pickedImage === im.id);
+    card.title = 'Arraste para o canvas para criar um asset';
+    // PARTE 7.1: o card é arrastável — soltar no #studio-canvas cria o asset.
+    card.draggable = true;
+    card.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData(IMAGE_DND_TYPE, im.id);
+      e.dataTransfer.setData('text/plain', im.id);
+      e.dataTransfer.effectAllowed = 'copy';
+      card.classList.add('dragging');
+    });
+    card.addEventListener('dragend', () => card.classList.remove('dragging'));
+
     const imgEl = studio.imageEls[im.id];
     if (imgEl) {
       const thumb = imgEl.cloneNode();
       thumb.className = 'studio-image-thumb';
       thumb.alt = `Imagem ${im.id}`;
+      thumb.draggable = false; // o arrasto é do card, não da <img> nativa
       card.appendChild(thumb);
     }
     const label = document.createElement('span');
     label.textContent = im.id;
     card.appendChild(label);
-    el.imagesList.appendChild(card);
+    wrap.appendChild(card);
+
+    // PARTE 7.2: botão × em todas as imagens menos a base (imagem primária).
+    if (im.id !== 'base') {
+      const del = button('×', 'studio-image-del', (e) => {
+        if (e) e.stopPropagation();
+        deleteImage(im.id);
+      }, `Excluir imagem "${im.id}"`);
+      del.draggable = false;
+      wrap.appendChild(del);
+    }
+
+    el.imagesList.appendChild(wrap);
   }
+}
+
+/**
+ * PARTE 7.2 — confirma e exclui uma imagem da coleção (menos a base). Conta as
+ * parts com source==id, chama o DELETE, e ao sucesso o store recarrega
+ * imagens+rig e emite "change" (os painéis re-renderizam). Se a imagem era a
+ * pickedImage, volta para "base".
+ */
+async function deleteImage(id) {
+  if (id === 'base') return;
+  const count = studio.rig
+    ? studio.rig.parts.filter((p) => p.source === id).length : 0;
+  if (!window.confirm(`Excluir a imagem "${id}" e as ${count} partes que a usam?`)) return;
+  // PARTE 7.2: a exclusão recarrega o rig autoritativo do servidor e purga a
+  // pilha de undo de rig — edições de bones/parts não salvas se perderiam sem
+  // aviso e sem como desfazer (máscaras pintadas em parts sobreviventes são
+  // preservadas, então não avisamos por elas). Deixa o usuário salvar antes.
+  if (studio.hasUnsavedRigEdits()
+    && !window.confirm(
+      'Há edições de bones/parts não salvas que serão descartadas ao excluir a '
+      + 'imagem (não dá para desfazer). Continuar?',
+    )) {
+    return;
+  }
+  try {
+    await studio.deleteImage(id);
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  if (pickedImage === id) pickedImage = 'base';
+  toast(`Imagem "${id}" excluída.`, 'success');
+  renderImagesPanel();
 }
 
 function renderPartsPanel() {
@@ -1920,6 +2072,13 @@ function buildOnce() {
   el.canvas.addEventListener('wheel', onWheel, { passive: false });
   el.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('keydown', onKeyDown);
+
+  // PARTE 7.1: soltar uma imagem (card da coleção ou arquivo) no canvas cria um
+  // asset. Ouve no wrap (os eventos borbulham do canvas e da barra do pincel).
+  el.canvasWrap.addEventListener('dragenter', onCanvasDragOver);
+  el.canvasWrap.addEventListener('dragover', onCanvasDragOver);
+  el.canvasWrap.addEventListener('dragleave', onCanvasDragLeave);
+  el.canvasWrap.addEventListener('drop', onCanvasDrop);
 
   const ro = new ResizeObserver(() => resizeCanvas());
   ro.observe(el.canvasWrap);

@@ -378,3 +378,74 @@ def load_part_images(project_dir, rig: dict) -> dict:
         if img is not None:
             images[part["name"]] = img
     return images
+
+
+def _safe_part_name(name) -> str:
+    """Reject part names that could escape rig/ (defense in depth: names on
+    disk are written by save_rig_v2 from the same field, but the file may
+    have been hand-edited). Returns "" when the name is unusable."""
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return ""
+    if "/" in name or "\\" in name or ":" in name:
+        return ""
+    return name
+
+
+def remove_parts_by_source(project_dir, source: str) -> list[str]:
+    """Drop every part whose ``source`` == ``source`` and rewrite the rig.
+
+    Used by DELETE image (contract PARTE 7.2): loads skeleton.json (migrating
+    v1 in memory), removes the matching parts, deletes their cut/mask files
+    (``rig/parts/<name>.png`` and ``rig/masks/<name>.png``) and rewrites
+    skeleton.json preserving the remaining parts' geometry, ``z`` and
+    ``hidden``. Bones left without any part PERMANENT (the user may repaint).
+    Returns the removed part names (in file order). No-op returning ``[]``
+    when the project has no rig or no part uses ``source``.
+    """
+    project_dir = Path(project_dir)
+    skeleton_path = project_dir / "rig" / "skeleton.json"
+    if not skeleton_path.is_file():
+        return []
+
+    rig = load_rig(project_dir)
+    removed: list[str] = []
+    kept: list[dict] = []
+    for part in rig.get("parts", []):
+        if isinstance(part, dict) and part.get("source") == source:
+            name = _safe_part_name(part.get("name"))
+            if name:
+                removed.append(name)
+        else:
+            kept.append(part)
+
+    if not removed:
+        return []
+
+    # Se um bone perdeu sua variante default mas ainda tem parts, promove a
+    # primeira sobrevivente — mantém o invariante "exatamente uma default por
+    # bone com parts" (PARTE 2) no arquivo gravado.
+    bones_with_default = {
+        p.get("bone") for p in kept if isinstance(p, dict) and p.get("default")
+    }
+    for part in kept:
+        if not isinstance(part, dict):
+            continue
+        bone = part.get("bone")
+        if bone not in bones_with_default:
+            part["default"] = True
+            bones_with_default.add(bone)
+
+    rig["parts"] = kept
+    save_rig_v2(rig, project_dir)  # rewrites skeleton.json; keeps kept files
+
+    rig_dir = project_dir / "rig"
+    for name in removed:
+        for rel in (f"parts/{name}.png", f"masks/{name}.png"):
+            path = rig_dir / rel
+            if path.is_file():
+                try:
+                    path.unlink()
+                except OSError:
+                    pass  # best effort; the JSON no longer references it
+
+    return removed
