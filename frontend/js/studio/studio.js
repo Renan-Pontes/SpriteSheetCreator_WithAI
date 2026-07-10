@@ -424,10 +424,11 @@ function renderBonesMode(ctx) {
     ctx.lineTo(g.ex, g.ey);
     ctx.stroke();
   }
+  const starts = studio.rig.bones.map((b) => boneDisplayGeom(b));
   for (const bone of studio.rig.bones) {
     const g = boneDisplayGeom(bone);
     const selected = studio.selection.bone === bone.name;
-    // junta inicial (círculo)
+    // junta inicial (círculo) — a "bolinha" compartilhada entre pai e filhos
     ctx.fillStyle = selected ? '#8b5cf6' : '#e9e9f4';
     ctx.strokeStyle = '#14141f';
     ctx.lineWidth = 1.5 / view.scale;
@@ -435,10 +436,19 @@ function renderBonesMode(ctx) {
     ctx.arc(g.x, g.y, 6 / view.scale, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    // ponta (quadrado)
-    const r = 4 / view.scale;
-    ctx.fillStyle = selected ? '#a78bfa' : 'rgba(233, 233, 244, 0.8)';
-    ctx.fillRect(g.ex - r, g.ey - r, r * 2, r * 2);
+    // ponta: só vira quadrado se for uma EXTREMIDADE livre. Se outro bone começa
+    // perto desta ponta, a bolinha dele já marca a junta (nada de quadrado
+    // sobreposto). Tolerância generosa (10px) porque as juntas filhas podem cair
+    // alguns pixels fora por causa do encaixe; bones de comprimento ~0 (pivôs,
+    // como o root) nunca ganham quadrado.
+    const isEnd = (bone.length || 0) > 1e-6 && !starts.some((p, i) =>
+      studio.rig.bones[i].name !== bone.name
+      && Math.hypot(p.x - g.ex, p.y - g.ey) <= 10);
+    if (isEnd) {
+      const r = 4 / view.scale;
+      ctx.fillStyle = selected ? '#a78bfa' : 'rgba(233, 233, 244, 0.8)';
+      ctx.fillRect(g.ex - r, g.ey - r, r * 2, r * 2);
+    }
   }
   ctx.restore();
 
@@ -1059,6 +1069,17 @@ function buildBonesPanel() {
   title.textContent = 'Bones';
   el.bonesTree = document.createElement('div');
   el.bonesTree.className = 'studio-bones-tree';
+  // soltar num espaço vazio da árvore = tornar o bone uma raiz (sem pai)
+  el.bonesTree.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  });
+  el.bonesTree.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const dragged = e.dataTransfer.getData('text/plain');
+    if (!dragged) return;
+    if (studio.applyAction({ type: 'bone-move', name: dragged, parent: null })) renderBonesPanel();
+  });
 
   el.btnHumanoid = button('Rig base humanoide', 'btn btn-primary studio-btn-humanoid', () => {
     if (studio.rig && studio.rig.bones.length > 0
@@ -1138,6 +1159,28 @@ function renderBonesPanel() {
         });
         row.style.paddingLeft = `${8 + depth * 14}px`;
         row.classList.toggle('selected', studio.selection.bone === b.name);
+        // arrastar um bone sobre outro na árvore = torná-lo filho (hierarquia)
+        row.draggable = true;
+        row.addEventListener('dragstart', (e) => {
+          e.dataTransfer.setData('text/plain', b.name);
+          e.dataTransfer.effectAllowed = 'move';
+        });
+        row.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          row.classList.add('drop-target');
+        });
+        row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
+        row.addEventListener('drop', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          row.classList.remove('drop-target');
+          const dragged = e.dataTransfer.getData('text/plain');
+          if (!dragged || dragged === b.name) return;
+          const ok = studio.applyAction({ type: 'bone-move', name: dragged, parent: b.name });
+          if (!ok) toast('Não é possível criar ciclos na hierarquia.');
+          else renderBonesPanel();
+        });
         const partCount = studio.rig.parts.filter((p) => p.bone === b.name).length;
         if (partCount > 0) {
           const tag = document.createElement('span');
@@ -1244,6 +1287,11 @@ function buildRightPanel() {
   });
   uploadBox.append(checkRow, el.btnUpload, el.imageFile);
 
+  const paintBonesTitle = document.createElement('h3');
+  paintBonesTitle.textContent = 'Bones — selecione para pintar';
+  el.paintBonesList = document.createElement('div');
+  el.paintBonesList.className = 'studio-bones-tree studio-paint-bones';
+
   const partsTitle = document.createElement('h3');
   partsTitle.textContent = 'Parts do bone';
   el.partsList = document.createElement('div');
@@ -1267,7 +1315,10 @@ function buildRightPanel() {
     }
   });
 
-  panel.append(imgTitle, el.imagesList, uploadBox, partsTitle, el.partsList, el.btnNewPart);
+  // Modelagem: selecionar e pintar bones existentes — sem criar novos aqui
+  // (a criação de bones/parts fica na aba Rigging). btnNewPart continua criado
+  // acima só para renderPartsPanel referenciá-lo, mas não é anexado.
+  panel.append(imgTitle, el.imagesList, uploadBox, paintBonesTitle, el.paintBonesList, partsTitle, el.partsList);
 }
 
 function renderImagesPanel() {
@@ -1340,6 +1391,67 @@ function renderPartsPanel() {
     row.append(chip, pick, srcTag, btnDefault, btnDel);
     el.partsList.appendChild(row);
   }
+}
+
+/**
+ * Seletor de bones da área Modelagem: lista os bones existentes para escolher
+ * qual pintar. NÃO cria bones nem parts — só seleciona (a criação fica na
+ * aba Rigging). Selecionar um bone escolhe sua part padrão e ativa o pincel.
+ */
+function renderPaintBonesList() {
+  if (!built || !studio.rig || !el.paintBonesList) return;
+  el.paintBonesList.replaceChildren();
+  const bones = studio.rig.bones;
+  if (bones.length === 0) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Sem bones ainda. Monte o esqueleto na aba Rigging.';
+    el.paintBonesList.appendChild(hint);
+    return;
+  }
+  const names = new Set(bones.map((b) => b.name));
+  const byParent = new Map();
+  for (const b of bones) {
+    const key = (b.parent != null && names.has(b.parent)) ? b.parent : null;
+    if (!byParent.has(key)) byParent.set(key, []);
+    byParent.get(key).push(b);
+  }
+  const addRows = (parentKey, depth) => {
+    for (const b of byParent.get(parentKey) || []) {
+      const row = button(b.name, 'studio-bone-row', () => selectBoneForPaint(b.name));
+      row.style.paddingLeft = `${8 + depth * 14}px`;
+      row.classList.toggle('selected', studio.selection.bone === b.name);
+      const partCount = studio.rig.parts.filter((p) => p.bone === b.name).length;
+      if (partCount > 0) {
+        const tag = document.createElement('span');
+        tag.className = 'studio-bone-count';
+        tag.textContent = String(partCount);
+        row.appendChild(tag);
+      }
+      el.paintBonesList.appendChild(row);
+      if (depth < 32) addRows(b.name, depth + 1);
+    }
+  };
+  addRows(null, 0);
+}
+
+function selectBoneForPaint(boneName) {
+  const parts = studio.rig.parts.filter((p) => p.bone === boneName);
+  if (parts.length) {
+    const def = parts.find((p) => p.default) || parts[0];
+    studio.select(boneName, def.name);
+  } else {
+    // Bone ainda sem part: cria uma part padrão (transparente) para poder pintar.
+    // O usuário só seleciona e pinta — não precisa "criar" manualmente.
+    const taken = new Set(studio.rig.parts.map((p) => p.name));
+    let name = boneName;
+    let i = 1;
+    while (taken.has(name)) { name = `${boneName}-${i++}`; }
+    const action = { type: 'part-add', part: { name, bone: boneName, source: pickedImage || 'base' } };
+    if (studio.applyAction(action)) studio.select(boneName, name);
+    else studio.select(boneName, null);
+  }
+  if (studio.mode !== 'paint') studio.setMode('paint');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1554,6 +1666,7 @@ function buildOnce() {
     renderBonesPanel();
     renderImagesPanel();
     renderPartsPanel();
+    renderPaintBonesList();
     updatePaintToolbar();
     updateCanvasCursor();
     requestRender();
@@ -1564,12 +1677,14 @@ function buildOnce() {
     renderBonesPanel();
     renderImagesPanel();
     renderPartsPanel();
+    renderPaintBonesList();
     updatePaintToolbar();
     requestRender();
   });
   studio.on('selection', () => {
     renderBonesPanel();
     renderPartsPanel();
+    renderPaintBonesList();
     updatePaintToolbar();
     requestRender();
   });

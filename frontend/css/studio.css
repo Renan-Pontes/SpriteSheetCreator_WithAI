@@ -229,6 +229,13 @@ body.studio-open .app-footer { display: none; }
   border-color: var(--accent);
   color: var(--accent-strong);
 }
+.studio-bone-row.drop-target {
+  border-color: var(--accent);
+  border-style: dashed;
+  background: var(--accent-soft);
+}
+.studio-bone-row[draggable="true"] { cursor: grab; }
+.studio-paint-bones { max-height: 220px; overflow-y: auto; }
 .studio-bone-count {
   margin-left: auto;
   font-size: 0.65rem;
