@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SpriteSheet Creator com IA</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/studio.css">
+  <link rel="stylesheet" href="css/timeline.css">
+</head>
+<body>
+  <div id="toast-container" aria-live="polite"></div>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="crispEdges">
+          <rect x="2" y="0" width="4" height="1" fill="#a78bfa"/>
+          <rect x="1" y="1" width="6" height="1" fill="#8b5cf6"/>
+          <rect x="1" y="2" width="1" height="1" fill="#8b5cf6"/>
+          <rect x="2" y="2" width="1" height="1" fill="#ffffff"/>
+          <rect x="3" y="2" width="2" height="1" fill="#8b5cf6"/>
+          <rect x="5" y="2" width="1" height="1" fill="#ffffff"/>
+          <rect x="6" y="2" width="1" height="1" fill="#8b5cf6"/>
+          <rect x="1" y="3" width="6" height="2" fill="#7c3aed"/>
+          <rect x="1" y="5" width="6" height="1" fill="#6d28d9"/>
+          <rect x="1" y="6" width="1" height="1" fill="#6d28d9"/>
+          <rect x="3" y="6" width="2" height="1" fill="#6d28d9"/>
+          <rect x="6" y="6" width="1" height="1" fill="#6d28d9"/>
+        </svg>
+        <div class="brand-text">
+          <h1>SpriteSheet Creator <span class="accent">com IA</span></h1>
+          <p class="tagline">Transforme um personagem em spritesheets animados, 100% local</p>
+        </div>
+      </div>
+      <div class="header-status">
+        <span id="status-badge" class="badge badge-loading">Carregando&hellip;</span>
+        <button type="button" id="btn-download-models" class="btn btn-outline hidden">Baixar modelos de IA</button>
+      </div>
+    </div>
+    <p id="mock-hint" class="mock-hint hidden">
+      Modo recorte: o spritesheet &eacute; gerado recortando e animando o pr&oacute;prio personagem, sem IA.
+      Para habilitar a gera&ccedil;&atilde;o com IA, execute <code>install_ai.bat</code>.
+    </p>
+    <div id="models-progress" class="models-progress hidden">
+      <div class="progress-bar"><div id="models-progress-fill" class="progress-fill"></div></div>
+      <span id="models-progress-msg" class="progress-msg">Preparando download&hellip;</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card" id="section-upload">
+      <h2><span class="step-num">1</span> Personagem base</h2>
+      <div id="dropzone" class="dropzone" tabindex="0" role="button"
+           aria-label="Enviar imagem do personagem: arraste um arquivo ou pressione Enter para escolher">
+        <input type="file" id="file-input" accept="image/*" hidden>
+        <div id="dropzone-empty" class="dropzone-empty">
+          <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 16V4"/>
+            <path d="M7 9l5-5 5 5"/>
+            <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>
+          </svg>
+          <p>Arraste uma imagem aqui ou <strong>clique para escolher</strong></p>
+          <p class="hint">Ideal: personagem de corpo inteiro, de lado, fundo simples (PNG ou JPG)</p>
+        </div>
+        <div id="dropzone-preview" class="dropzone-preview hidden">
+          <img id="upload-preview" alt="Pr&eacute;-visualiza&ccedil;&atilde;o do personagem enviado">
+          <div class="upload-tools">
+            <button type="button" id="btn-flip-x" class="btn btn-small btn-flip"
+                    title="Espelhar horizontalmente antes de processar">Espelhar X</button>
+            <button type="button" id="btn-flip-y" class="btn btn-small btn-flip"
+                    title="Espelhar verticalmente antes de processar">Espelhar Y</button>
+            <button type="button" id="btn-clear-upload" class="btn btn-ghost btn-small">Remover imagem</button>
+          </div>
+        </div>
+      </div>
+      <div class="upload-tools" style="margin-top: 0.75rem;">
+        <button type="button" id="btn-import-sprite" class="btn btn-outline">Importar sprite</button>
+        <span class="hint">J&aacute; tem um sprite pronto? Importe direto para o Est&uacute;dio, sem gerar por IA.</span>
+      </div>
+    </section>
+
+    <section class="card" id="section-generate">
+      <h2><span class="step-num">2</span> Gerar personagem</h2>
+      <div class="params-grid">
+        <label class="field span-2 fidelity-field">
+          <span>Fidelidade ao personagem: <span id="fidelity-value" class="fidelity-value">0.85</span></span>
+          <input type="range" id="input-fidelity" min="0.4" max="1" step="0.05" value="0.85">
+          <span class="hint fidelity-hint">Alta fidelidade preserva o visual. Dica: cite as cores do personagem no prompt.</span>
+        </label>
+        <label class="field">
+          <span>Tamanho (px)</span>
+          <select id="input-size">
+            <option value="256">256 &times; 256</option>
+            <option value="384">384 &times; 384</option>
+            <option value="512" selected>512 &times; 512</option>
+            <option value="768">768 &times; 768</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Seed</span>
+          <input type="number" id="input-seed" placeholder="aleat&oacute;ria">
+        </label>
+        <label class="field span-2">
+          <span>Descri&ccedil;&atilde;o extra (prompt)</span>
+          <input type="text" id="input-prompt" maxlength="200"
+                 placeholder="ex.: cavaleiro de armadura dourada, estilo pixel art">
+        </label>
+        <label class="field">
+          <span>Nome do projeto</span>
+          <input type="text" id="input-project-name" maxlength="60" placeholder="opcional">
+        </label>
+        <div class="checks">
+          <label class="check">
+            <input type="checkbox" id="input-remove-bg" checked>
+            <span>Remover fundo</span>
+          </label>
+        </div>
+      </div>
+      <div class="generate-actions" style="margin-top: 1rem;">
+        <button type="button" id="btn-generate" class="btn btn-primary btn-large">Gerar personagem</button>
+        <button type="button" id="btn-variations" class="btn btn-outline">Gerar 4 varia&ccedil;&otilde;es</button>
+      </div>
+      <div id="generate-progress" class="generate-progress hidden">
+        <div class="progress-row">
+          <div class="progress-bar"><div id="generate-progress-fill" class="progress-fill"></div></div>
+          <button type="button" id="btn-cancel-generate" class="btn btn-small btn-ghost">Cancelar</button>
+        </div>
+        <span id="generate-progress-msg" class="progress-msg">Enviando imagem&hellip;</span>
+      </div>
+      <div id="variations-grid" class="variations-grid hidden"></div>
+    </section>
+
+    <section class="card hidden" id="section-result">
+      <div class="result-head">
+        <h2><span class="step-num">3</span> Resultado</h2>
+        <button type="button" id="btn-open-studio" class="btn btn-primary btn-small hidden">Abrir no Est&uacute;dio</button>
+      </div>
+      <div class="result-layout">
+        <div class="result-player">
+          <h3>Pr&eacute;via animada</h3>
+          <div id="player-container"></div>
+        </div>
+        <div class="result-sheet">
+          <h3>Spritesheet</h3>
+          <div class="checker-bg sheet-wrap">
+            <img id="result-spritesheet" class="pixelated" alt="Spritesheet gerado">
+          </div>
+          <h3 class="downloads-title">Downloads</h3>
+          <div id="download-links" class="downloads"></div>
+        </div>
+      </div>
+      <div id="rig-section" class="rig-section hidden">
+        <div class="rig-head">
+          <h3>Rig interativo</h3>
+          <button type="button" id="btn-edit-bones" class="btn btn-outline btn-small hidden">Editar bones</button>
+        </div>
+        <p class="hint" id="rig-viewer-hint">Mova os controles para girar cada osso do esqueleto do personagem.</p>
+        <div id="rig-container"></div>
+        <div id="bone-editor" class="bone-editor hidden">
+          <p class="hint bone-editor-hint">Arraste as articula&ccedil;&otilde;es para encaixar o esqueleto no personagem e salve.</p>
+          <div id="bone-editor-canvas"></div>
+          <div class="bone-editor-actions">
+            <button type="button" id="btn-save-bones" class="btn btn-primary">Salvar bones</button>
+            <button type="button" id="btn-cancel-bones" class="btn btn-ghost">Cancelar</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="section-projects">
+      <h2><span class="step-num">4</span> Projetos</h2>
+      <div id="projects-grid" class="projects-grid"></div>
+      <p id="projects-empty" class="hint hidden">Nenhum projeto gerado ainda. Crie o primeiro acima!</p>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>SpriteSheet Creator com IA &mdash; roda 100% na sua m&aacute;quina, nenhum dado &eacute; enviado para a nuvem.</p>
+  </footer>
+
+  <!-- Estúdio de Rig & Animação — containers fixados pelo contrato
+       (docs/ARCHITECTURE.md, PARTES 2 e 4).
+       Três áreas (4.1): Modelagem (pintar as partes) · Rigging (esqueleto na
+       pose de descanso) · Animação (mover o rig no tempo). O MESMO
+       #studio-canvas serve as três; a área ativa alterna hidden/.active nos
+       wrappers #ws-*. Containers: #studio-section, #studio-topbar,
+       #studio-workspace-tabs, #ws-modelagem, #ws-rigging, #ws-animacao,
+       #studio-bones, #studio-canvas-wrap > canvas#studio-canvas, #studio-right,
+       #lora-panel, #studio-timeline, #studio-export-modal. -->
+  <section id="studio-section" class="hidden area-animacao" aria-label="Est&uacute;dio de Rig e Anima&ccedil;&atilde;o">
+    <div id="studio-topbar"></div>
+    <nav id="studio-workspace-tabs" role="tablist" aria-label="&Aacute;reas do Est&uacute;dio"></nav>
+    <div class="studio-main">
+      <!-- Modelagem: coleção de imagens + parts + pincel (studio.js preenche) -->
+      <aside id="ws-modelagem" class="studio-ws" aria-label="&Aacute;rea de Modelagem" hidden></aside>
+      <!-- Rigging: árvore de bones + esqueleto editável (pose de descanso) -->
+      <aside id="ws-rigging" class="studio-ws" aria-label="&Aacute;rea de Rigging" hidden>
+        <p class="studio-ws-banner">Editando o esqueleto &mdash; pose de descanso.</p>
+        <aside id="studio-bones" aria-label="Bones do rig"></aside>
+      </aside>
+      <div id="studio-canvas-wrap">
+        <canvas id="studio-canvas"></canvas>
+      </div>
+      <!-- Animação: lista de animações (#studio-right, via anim-io) + LoRA.
+           Rig é SOMENTE-LEITURA aqui: arrastar junta rotaciona o bone. -->
+      <aside id="ws-animacao" class="studio-ws studio-ws-right active" aria-label="&Aacute;rea de Anima&ccedil;&atilde;o">
+        <p class="studio-ws-note">Rig somente-leitura aqui &mdash; para mudar o esqueleto, use a aba <strong>Rigging</strong>.</p>
+        <aside id="studio-right" aria-label="Anima&ccedil;&otilde;es do projeto"></aside>
+        <div id="lora-panel"></div>
+      </aside>
+    </div>
+    <div id="studio-timeline"></div>
+  </section>
+  <div id="studio-export-modal" class="hidden"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

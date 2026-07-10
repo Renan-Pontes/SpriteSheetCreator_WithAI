@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "spritesheet-creator",
+      "runtimeExecutable": ".venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-m", "backend.main"],
+      "port": 8420
+    },
+    {
+      "name": "spritesheet-mock",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set SPRITEAI_MOCK=1&& set SPRITEAI_PORT=8433&& .venv\\Scripts\\python.exe -m backend.main"],
+      "port": 8433
+    },
+    {
+      "name": "spritesheet-mock-8420",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set SPRITEAI_MOCK=1&& set SPRITEAI_PORT=8420&& .venv\\Scripts\\python.exe -m backend.main"],
+      "port": 8420
+    }
+  ]
+}

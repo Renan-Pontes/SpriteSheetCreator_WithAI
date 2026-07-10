@@ -1,0 +1,1597 @@
+/**
+ * studio.js — shell do Estúdio de Rig & Animação (frente A).
+ *
+ * Monta topbar/painéis dentro dos containers fixados pelo contrato
+ * (#studio-topbar, #studio-bones, #studio-canvas-wrap > #studio-canvas,
+ * #studio-right) e controla o canvas nos três modos:
+ *   Pose   — arrastar gira o bone selecionado (Shift estica), corpo move o
+ *            root, clique numa part pintada seleciona (hit test via alpha);
+ *   Pintar — delega o traço a painter.js;
+ *   Bones  — arrasta juntas (início/fim), cria bone com clique+arrasto.
+ *
+ * Zoom com roda (0.25x–4x) + pan com botão do meio: a transformação
+ * canvas->mundo é CENTRALIZADA (view + worldFromEvent) e usada por todos os
+ * modos, com devicePixelRatio tratado no backing store.
+ *
+ * O personagem é desenhado por renderer.drawPose (frente B); por cima este
+ * módulo desenha handles/bones/overlays conforme o modo.
+ * Segurança: nenhum innerHTML com dados do servidor — só createElement/textContent.
+ */
+
+import { studio, slugify } from './state.js';
+import { Painter, BRUSH_MIN, BRUSH_MAX, partColor } from './painter.js';
+import { computeFK, drawPose } from './renderer.js';
+
+/* ------------------------------------------------------------------ */
+/* estado local do shell                                                */
+/* ------------------------------------------------------------------ */
+
+let built = false;
+let companionsLoaded = false;
+let animIoModule = null;
+let timelineModule = null;
+
+const painter = new Painter();
+
+const view = {
+  scale: 1, tx: 0, ty: 0, dpr: 1, cssW: 0, cssH: 0, fitted: false,
+};
+// exposto no store (extra, fora do contrato mínimo) para o onion skin da
+// timeline (B) desenhar os fantasmas com o MESMO mapeamento mundo->tela da
+// pose atual; mudanças são anunciadas via studio.emit('view', view).
+studio.view = view;
+
+function notifyView() {
+  studio.emit('view', view);
+}
+
+let drag = null;          // gesto em andamento no canvas
+let armNewBone = false;   // próximo clique no canvas cria um bone
+let pointerWorld = null;  // último ponto (mundo) p/ cursor do pincel
+let pickedImage = 'base'; // imagem selecionada no painel direito (source de novas parts)
+let needsRender = false;
+
+const el = {};            // referências de DOM construídas uma vez
+const alphaCache = new Map(); // partName -> {img, data, w, h}
+
+const DEG = 180 / Math.PI;
+
+/* ------------------------------------------------------------------ */
+/* utilitários                                                          */
+/* ------------------------------------------------------------------ */
+
+function toast(message, type = 'error') {
+  const container = document.getElementById('toast-container');
+  if (!container) {
+    console[type === 'error' ? 'error' : 'log'](message);
+    return;
+  }
+  const box = document.createElement('div');
+  box.className = `toast toast-${type}`;
+  const text = document.createElement('span');
+  text.textContent = message;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.textContent = '×';
+  close.setAttribute('aria-label', 'Fechar aviso');
+  close.addEventListener('click', () => box.remove());
+  box.append(text, close);
+  container.appendChild(box);
+  setTimeout(() => box.remove(), 8000);
+}
+
+function button(label, className, onClick, title) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = className;
+  b.textContent = label;
+  if (title) b.title = title;
+  if (onClick) b.addEventListener('click', onClick);
+  return b;
+}
+
+function isTyping(target) {
+  return target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
+    || target.tagName === 'SELECT' || target.isContentEditable);
+}
+
+function rootToXY(root) {
+  if (Array.isArray(root)) return { x: Number(root[0]) || 0, y: Number(root[1]) || 0 };
+  if (root && typeof root === 'object') return { x: Number(root.x) || 0, y: Number(root.y) || 0 };
+  return { x: 0, y: 0 };
+}
+
+function shiftRoot(root, dx, dy) {
+  const { x, y } = rootToXY(root);
+  if (Array.isArray(root)) return [x + dx, y + dy];
+  return { x: x + dx, y: y + dy };
+}
+
+function defaultPartOf(boneName) {
+  if (!studio.rig) return null;
+  return studio.rig.parts.find((p) => p.bone === boneName && p.default) || null;
+}
+
+/** Nome da part visível de um bone, respeitando os swaps do frame atual. */
+function visiblePartName(boneName, visible) {
+  if (visible && Object.prototype.hasOwnProperty.call(visible, boneName)) {
+    return visible[boneName]; // pode ser null (oculto)
+  }
+  const def = defaultPartOf(boneName);
+  return def ? def.name : null;
+}
+
+/* ------------------------------------------------------------------ */
+/* transformação canvas -> mundo (única para todos os modos)            */
+/* ------------------------------------------------------------------ */
+
+function worldFromEvent(e) {
+  const rect = el.canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  return {
+    x: (sx - view.tx) / view.scale,
+    y: (sy - view.ty) / view.scale,
+    sx,
+    sy,
+  };
+}
+
+function zoomAt(sx, sy, factor) {
+  const next = Math.min(4, Math.max(0.25, view.scale * factor));
+  const k = next / view.scale;
+  view.tx = sx - (sx - view.tx) * k;
+  view.ty = sy - (sy - view.ty) * k;
+  view.scale = next;
+  updateZoomLabel();
+  notifyView();
+  requestRender();
+}
+
+function fitView() {
+  if (!studio.rig) return;
+  const { width, height } = studio.rig.canvas;
+  if (view.cssW < 10 || view.cssH < 10) return;
+  const scale = Math.min(view.cssW / width, view.cssH / height) * 0.92;
+  view.scale = Math.min(4, Math.max(0.25, scale));
+  view.tx = (view.cssW - width * view.scale) / 2;
+  view.ty = (view.cssH - height * view.scale) / 2;
+  view.fitted = true;
+  updateZoomLabel();
+  notifyView();
+  requestRender();
+}
+
+function resizeCanvas() {
+  const wrap = el.canvasWrap;
+  const rect = wrap.getBoundingClientRect();
+  view.dpr = window.devicePixelRatio || 1;
+  view.cssW = Math.max(1, rect.width);
+  view.cssH = Math.max(1, rect.height);
+  el.canvas.width = Math.round(view.cssW * view.dpr);
+  el.canvas.height = Math.round(view.cssH * view.dpr);
+  if (!view.fitted) fitView();
+  notifyView();
+  requestRender();
+}
+
+function updateZoomLabel() {
+  if (el.zoomLabel) el.zoomLabel.textContent = `${Math.round(view.scale * 100)}%`;
+}
+
+/* ------------------------------------------------------------------ */
+/* hit test de parts (alpha da part transformada)                       */
+/* ------------------------------------------------------------------ */
+
+function alphaDataFor(partName) {
+  const img = studio.partImages[partName];
+  if (!img) return null;
+  const cached = alphaCache.get(partName);
+  if (cached && cached.img === img) return cached;
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  let data = null;
+  try {
+    data = ctx.getImageData(0, 0, c.width, c.height).data;
+  } catch (err) {
+    return null;
+  }
+  const entry = { img, data, w: c.width, h: c.height };
+  alphaCache.set(partName, entry);
+  return entry;
+}
+
+/** Alpha (0-255) da part sob o ponto de mundo, desfazendo delta/scale do FK. */
+function partAlphaAt(part, bone, fkB, wx, wy) {
+  const entry = alphaDataFor(part.name);
+  if (!entry || !fkB) return 0;
+  const restRad = (bone.angle || 0) / DEG;
+  const ax = Math.cos(restRad);
+  const ay = Math.sin(restRad);
+  const rot = -((fkB.rotDelta || 0) / DEG);
+  const cs = Math.cos(rot);
+  const sn = Math.sin(rot);
+  const vx = wx - fkB.x;
+  const vy = wy - fkB.y;
+  const rx = vx * cs - vy * sn;
+  const ry = vx * sn + vy * cs;
+  const s = fkB.scale || 1;
+  const ca = (rx * ax + ry * ay) / (s || 1);
+  const cp = -rx * ay + ry * ax;
+  const ox = ax * ca - ay * cp;
+  const oy = ay * ca + ax * cp;
+  const ix = Math.round((part.pivot_x || 0) + ox);
+  const iy = Math.round((part.pivot_y || 0) + oy);
+  if (ix < 0 || iy < 0 || ix >= entry.w || iy >= entry.h) return 0;
+  return entry.data[(iy * entry.w + ix) * 4 + 3];
+}
+
+/** Part visível mais acima sob o ponto (ordem z desc, depois ordem inversa). */
+function hitTestPart(wx, wy, fk, visible) {
+  if (!studio.rig) return null;
+  const parts = studio.rig.parts
+    .map((part, index) => ({ part, index }))
+    .sort((a, b) => (b.part.z - a.part.z) || (b.index - a.index));
+  for (const { part } of parts) {
+    if (visiblePartName(part.bone, visible) !== part.name) continue;
+    const bone = studio.rig.bones.find((b) => b.name === part.bone);
+    const fkB = fk ? fk[part.bone] : null;
+    if (!bone || !fkB) continue;
+    if (partAlphaAt(part, bone, fkB, wx, wy) >= 32) return part;
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* pose atual (com override do gesto em andamento)                      */
+/* ------------------------------------------------------------------ */
+
+function currentPoseWithDrag() {
+  const sampled = studio.currentPose();
+  let pose = sampled.pose || {};
+  let root = sampled.root;
+  const visible = sampled.visible || {};
+  if (drag && drag.kind === 'rotate-stretch' && drag.moved) {
+    pose = { ...pose, [drag.bone]: { rot: drag.curRot, scale: drag.curScale } };
+  }
+  if (drag && drag.kind === 'root' && drag.moved) {
+    root = shiftRoot(root, drag.dx, drag.dy);
+  }
+  return { pose, root, visible };
+}
+
+function computeFKSafe(pose, root) {
+  if (!studio.rig || studio.rig.bones.length === 0) return {};
+  try {
+    return computeFK(studio.rig, pose, root) || {};
+  } catch (err) {
+    console.error('computeFK falhou:', err);
+    return {};
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* desenho                                                              */
+/* ------------------------------------------------------------------ */
+
+export function requestRender() {
+  if (needsRender) return;
+  needsRender = true;
+  requestAnimationFrame(() => {
+    needsRender = false;
+    render();
+  });
+}
+
+function render() {
+  if (!built || !el.canvas) return;
+  const ctx = el.canvas.getContext('2d');
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  ctx.clearRect(0, 0, view.cssW, view.cssH);
+  if (!studio.rig) return;
+
+  ctx.setTransform(
+    view.dpr * view.scale, 0, 0, view.dpr * view.scale,
+    view.dpr * view.tx, view.dpr * view.ty,
+  );
+  const { width, height } = studio.rig.canvas;
+
+  // limites do canvas do projeto
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 20, 31, 0.55)';
+  ctx.fillRect(0, 0, width, height);
+  ctx.lineWidth = 1 / view.scale;
+  ctx.strokeStyle = 'rgba(139, 92, 246, 0.5)';
+  ctx.strokeRect(0, 0, width, height);
+  ctx.restore();
+
+  if (studio.mode === 'paint') renderPaintMode(ctx);
+  else if (studio.mode === 'bones') renderBonesMode(ctx);
+  else renderPoseMode(ctx);
+}
+
+function renderPoseMode(ctx) {
+  const { pose, root, visible } = currentPoseWithDrag();
+  const fk = computeFKSafe(pose, root);
+  try {
+    drawPose(ctx, studio.rig, studio.partImages, fk, visible, { alpha: 1 });
+  } catch (err) {
+    console.error('drawPose falhou:', err);
+  }
+
+  // handle do bone selecionado: pivô + eixo até a ponta
+  const sel = studio.selection.bone;
+  const bone = sel ? studio.rig.bones.find((b) => b.name === sel) : null;
+  const fkB = bone && fk ? fk[bone.name] : null;
+  if (bone && fkB) {
+    const ang = ((bone.angle || 0) + (fkB.rotDelta || 0)) / DEG;
+    const len = (bone.length || 0) * (fkB.scale || 1);
+    const ex = fkB.x + Math.cos(ang) * len;
+    const ey = fkB.y + Math.sin(ang) * len;
+    ctx.save();
+    ctx.lineWidth = 2 / view.scale;
+    ctx.strokeStyle = '#a78bfa';
+    ctx.fillStyle = '#8b5cf6';
+    ctx.beginPath();
+    ctx.moveTo(fkB.x, fkB.y);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(fkB.x, fkB.y, 5 / view.scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(ex, ey, 4 / view.scale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function paintSourceId() {
+  const part = studio.selection.part ? studio.rig.parts.find((p) => p.name === studio.selection.part) : null;
+  return part ? part.source : 'base';
+}
+
+function renderPaintMode(ctx) {
+  const sourceId = paintSourceId();
+  const img = studio.imageEls[sourceId];
+  if (img) {
+    ctx.drawImage(img, 0, 0);
+  } else {
+    ctx.save();
+    ctx.fillStyle = '#9a9ab4';
+    ctx.font = `${16 / view.scale}px sans-serif`;
+    ctx.fillText('Imagem indisponível', 20, 40);
+    ctx.restore();
+  }
+  const parts = studio.rig.parts.filter((p) => p.source === sourceId);
+  painter.drawOverlays(ctx, parts, studio.selection.part);
+  if (pointerWorld && studio.selection.part) {
+    painter.drawCursor(ctx, pointerWorld.x, pointerWorld.y, view.scale);
+  }
+}
+
+function boneDisplayGeom(bone) {
+  // aplica o override do arrasto em andamento (modo Bones)
+  let { x, y, length, angle } = bone;
+  if (drag && drag.kind === 'bone-joint' && drag.bone === bone.name) {
+    if (drag.x !== undefined) { x = drag.x; y = drag.y; }
+    if (drag.length !== undefined) { length = drag.length; angle = drag.angle; }
+  }
+  const rad = (angle || 0) / DEG;
+  return { x, y, ex: x + Math.cos(rad) * (length || 0), ey: y + Math.sin(rad) * (length || 0) };
+}
+
+function renderBonesMode(ctx) {
+  const img = studio.imageEls[paintSourceId()] || studio.imageEls.base;
+  if (img) {
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+
+  ctx.save();
+  for (const bone of studio.rig.bones) {
+    const g = boneDisplayGeom(bone);
+    const selected = studio.selection.bone === bone.name;
+    ctx.lineWidth = (selected ? 3 : 2) / view.scale;
+    ctx.strokeStyle = selected ? '#a78bfa' : 'rgba(233, 233, 244, 0.75)';
+    ctx.beginPath();
+    ctx.moveTo(g.x, g.y);
+    ctx.lineTo(g.ex, g.ey);
+    ctx.stroke();
+  }
+  for (const bone of studio.rig.bones) {
+    const g = boneDisplayGeom(bone);
+    const selected = studio.selection.bone === bone.name;
+    // junta inicial (círculo)
+    ctx.fillStyle = selected ? '#8b5cf6' : '#e9e9f4';
+    ctx.strokeStyle = '#14141f';
+    ctx.lineWidth = 1.5 / view.scale;
+    ctx.beginPath();
+    ctx.arc(g.x, g.y, 6 / view.scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // ponta (quadrado)
+    const r = 4 / view.scale;
+    ctx.fillStyle = selected ? '#a78bfa' : 'rgba(233, 233, 244, 0.8)';
+    ctx.fillRect(g.ex - r, g.ey - r, r * 2, r * 2);
+  }
+  ctx.restore();
+
+  if (drag && drag.kind === 'new-bone') {
+    ctx.save();
+    ctx.lineWidth = 2 / view.scale;
+    ctx.strokeStyle = '#34d399';
+    ctx.setLineDash([5 / view.scale, 4 / view.scale]);
+    ctx.beginPath();
+    ctx.moveTo(drag.x0, drag.y0);
+    ctx.lineTo(drag.x1, drag.y1);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* interação no canvas                                                  */
+/* ------------------------------------------------------------------ */
+
+function findBoneHandle(wx, wy) {
+  if (!studio.rig) return null;
+  const hitR = 12 / view.scale;
+  let best = null;
+  for (const bone of studio.rig.bones) {
+    const rad = (bone.angle || 0) / DEG;
+    const ex = bone.x + Math.cos(rad) * (bone.length || 0);
+    const ey = bone.y + Math.sin(rad) * (bone.length || 0);
+    const dStart = Math.hypot(wx - bone.x, wy - bone.y);
+    const dEnd = Math.hypot(wx - ex, wy - ey);
+    // início tem prioridade sobre a ponta na mesma distância
+    if (dStart <= hitR && (!best || dStart < best.dist)) {
+      best = { bone: bone.name, end: 'start', dist: dStart };
+    }
+    if (dEnd <= hitR && (!best || dEnd < best.dist - 1e-9)) {
+      best = { bone: bone.name, end: 'end', dist: dEnd };
+    }
+  }
+  return best;
+}
+
+function onPointerDown(e) {
+  if (!studio.rig) return;
+  const w = worldFromEvent(e);
+  try {
+    el.canvas.setPointerCapture(e.pointerId);
+  } catch (err) {
+    // ponteiro já liberado (touch cancelado / evento sintético) — segue sem captura
+  }
+
+  if (e.button === 1) { // pan com botão do meio, em qualquer modo
+    e.preventDefault();
+    drag = { kind: 'pan', sx: w.sx, sy: w.sy, tx0: view.tx, ty0: view.ty, pointerId: e.pointerId };
+    return;
+  }
+  if (e.button !== 0) return;
+
+  if (studio.mode === 'paint') {
+    if (!studio.selection.part) {
+      toast('Selecione uma part no painel direito para pintar.', 'error');
+      return;
+    }
+    drag = { kind: 'paint', pointerId: e.pointerId };
+    painter.begin(studio.selection.part, w.x, w.y);
+    requestRender();
+    return;
+  }
+
+  if (studio.mode === 'bones') {
+    if (armNewBone) {
+      drag = {
+        kind: 'new-bone', pointerId: e.pointerId, x0: w.x, y0: w.y, x1: w.x, y1: w.y,
+      };
+      return;
+    }
+    const handle = findBoneHandle(w.x, w.y);
+    if (handle) {
+      const bone = studio.rig.bones.find((b) => b.name === handle.bone);
+      studio.select(handle.bone, defaultPartOf(handle.bone) ? defaultPartOf(handle.bone).name : null);
+      drag = {
+        kind: 'bone-joint', pointerId: e.pointerId, bone: handle.bone, end: handle.end,
+        startX: bone.x, startY: bone.y, moved: false,
+      };
+      return;
+    }
+    return;
+  }
+
+  // ---- modo Pose ----
+  if (!studio.currentAnim) {
+    const { visible } = studio.currentPose();
+    const fk = computeFKSafe({}, { x: 0, y: 0 });
+    const hit = hitTestPart(w.x, w.y, fk, visible);
+    if (hit) studio.select(hit.bone, hit.name);
+    else studio.select(null, null);
+    toast('Crie ou selecione uma animação para gravar keyframes.', 'error');
+    return;
+  }
+
+  const sampled = studio.currentPose();
+  const fk = computeFKSafe(sampled.pose, sampled.root);
+  const selBone = studio.selection.bone;
+  const fkSel = selBone ? fk[selBone] : null;
+
+  if (selBone && fkSel) {
+    const distScreen = Math.hypot(w.x - fkSel.x, w.y - fkSel.y) * view.scale;
+    if (distScreen > 16) {
+      const cur = (sampled.pose && sampled.pose[selBone]) || {};
+      drag = {
+        kind: 'rotate-stretch',
+        pointerId: e.pointerId,
+        bone: selBone,
+        stretch: e.shiftKey,
+        pivot: { x: fkSel.x, y: fkSel.y },
+        baseRot: Number(cur.rot) || 0,
+        baseScale: Number(cur.scale) || 1,
+        curRot: Number(cur.rot) || 0,
+        curScale: Number(cur.scale) || 1,
+        lastAngle: Math.atan2(w.y - fkSel.y, w.x - fkSel.x),
+        startDist: Math.max(1e-3, Math.hypot(w.x - fkSel.x, w.y - fkSel.y)),
+        accum: 0,
+        moved: false,
+        downWorld: { x: w.x, y: w.y },
+        visible: sampled.visible,
+        fk,
+      };
+      return;
+    }
+  }
+
+  const hit = hitTestPart(w.x, w.y, fk, sampled.visible);
+  if (!selBone && hit) {
+    // arrastar dentro do corpo com nada selecionado move o root
+    const base = rootToXY(sampled.root);
+    drag = {
+      kind: 'root',
+      pointerId: e.pointerId,
+      baseX: base.x,
+      baseY: base.y,
+      dx: 0,
+      dy: 0,
+      moved: false,
+      downWorld: { x: w.x, y: w.y },
+      hit,
+    };
+    return;
+  }
+  drag = {
+    kind: 'click', pointerId: e.pointerId, downWorld: { x: w.x, y: w.y }, hit,
+  };
+}
+
+function onPointerMove(e) {
+  const w = worldFromEvent(e);
+  pointerWorld = { x: w.x, y: w.y };
+  if (studio.mode === 'paint') requestRender(); // cursor do pincel
+
+  if (!drag || e.pointerId !== drag.pointerId) return;
+
+  switch (drag.kind) {
+    case 'pan': {
+      view.tx = drag.tx0 + (w.sx - drag.sx);
+      view.ty = drag.ty0 + (w.sy - drag.sy);
+      notifyView();
+      requestRender();
+      return;
+    }
+    case 'paint': {
+      painter.move(w.x, w.y);
+      requestRender();
+      return;
+    }
+    case 'rotate-stretch': {
+      const dx = w.x - drag.pivot.x;
+      const dy = w.y - drag.pivot.y;
+      if (Math.hypot(w.x - drag.downWorld.x, w.y - drag.downWorld.y) * view.scale > 3) {
+        drag.moved = true;
+      }
+      if (drag.stretch) {
+        const dist = Math.max(1e-3, Math.hypot(dx, dy));
+        drag.curScale = Math.min(4, Math.max(0.25, drag.baseScale * (dist / drag.startDist)));
+      } else {
+        const ang = Math.atan2(dy, dx);
+        let diff = ang - drag.lastAngle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        drag.accum += diff;
+        drag.lastAngle = ang;
+        drag.curRot = Math.min(3600, Math.max(-3600, drag.baseRot + drag.accum * DEG));
+      }
+      requestRender();
+      return;
+    }
+    case 'root': {
+      drag.dx = w.x - drag.downWorld.x;
+      drag.dy = w.y - drag.downWorld.y;
+      if (Math.hypot(drag.dx, drag.dy) * view.scale > 3) drag.moved = true;
+      requestRender();
+      return;
+    }
+    case 'bone-joint': {
+      const bone = studio.rig.bones.find((b) => b.name === drag.bone);
+      if (!bone) return;
+      drag.moved = true;
+      if (drag.end === 'start') {
+        drag.x = w.x;
+        drag.y = w.y;
+      } else {
+        const dx = w.x - bone.x;
+        const dy = w.y - bone.y;
+        drag.length = Math.hypot(dx, dy);
+        drag.angle = Math.atan2(dy, dx) * DEG;
+      }
+      requestRender();
+      return;
+    }
+    case 'new-bone': {
+      drag.x1 = w.x;
+      drag.y1 = w.y;
+      requestRender();
+      return;
+    }
+    default:
+  }
+}
+
+function onPointerUp(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const d = drag;
+  drag = null;
+
+  switch (d.kind) {
+    case 'pan':
+      return;
+
+    case 'paint': {
+      painter.end();
+      requestRender();
+      return;
+    }
+
+    case 'rotate-stretch': {
+      if (!d.moved) {
+        // foi um clique: seleciona a part sob o cursor (ou deseleciona)
+        const hit = hitTestPart(d.downWorld.x, d.downWorld.y, d.fk, d.visible);
+        if (hit) studio.select(hit.bone, hit.name);
+        else studio.select(null, null);
+        requestRender();
+        return;
+      }
+      const changed = d.stretch
+        ? Math.abs(d.curScale - d.baseScale) > 1e-4
+        : Math.abs(d.curRot - d.baseRot) > 1e-4;
+      if (changed) {
+        studio.applyAction({
+          type: 'keyframe-set',
+          bone: d.bone,
+          f: studio.frame,
+          rot: d.stretch ? d.baseRot : d.curRot,
+          scale: d.stretch ? d.curScale : d.baseScale,
+        });
+      }
+      requestRender();
+      return;
+    }
+
+    case 'root': {
+      if (!d.moved) {
+        if (d.hit) studio.select(d.hit.bone, d.hit.name);
+        requestRender();
+        return;
+      }
+      studio.applyAction({
+        type: 'root-key', f: studio.frame, x: d.baseX + d.dx, y: d.baseY + d.dy,
+      });
+      requestRender();
+      return;
+    }
+
+    case 'click': {
+      if (d.hit) studio.select(d.hit.bone, d.hit.name);
+      else studio.select(null, null);
+      requestRender();
+      return;
+    }
+
+    case 'bone-joint': {
+      if (!d.moved) { requestRender(); return; }
+      if (d.end === 'start' && d.x !== undefined) {
+        studio.applyAction({ type: 'bone-move', name: d.bone, x: d.x, y: d.y });
+      } else if (d.end === 'end' && d.length !== undefined) {
+        studio.applyAction({
+          type: 'bone-move', name: d.bone, length: d.length, angle: d.angle,
+        });
+      }
+      requestRender();
+      return;
+    }
+
+    case 'new-bone': {
+      const len = Math.hypot(d.x1 - d.x0, d.y1 - d.y0);
+      const angle = len > 4 ? Math.atan2(d.y1 - d.y0, d.x1 - d.x0) * DEG : 0;
+      const parent = studio.selection.bone;
+      const action = {
+        type: 'bone-add',
+        bone: {
+          name: 'bone', parent, x: d.x0, y: d.y0, length: len > 8 ? len : 40, angle,
+        },
+      };
+      if (studio.applyAction(action)) {
+        studio.select(action.bone.name, null);
+        toast(`Bone "${action.bone.name}" criado.`, 'success');
+      }
+      setArmNewBone(false);
+      requestRender();
+      return;
+    }
+    default:
+  }
+}
+
+function onWheel(e) {
+  e.preventDefault();
+  const rect = el.canvas.getBoundingClientRect();
+  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+  zoomAt(e.clientX - rect.left, e.clientY - rect.top, factor);
+}
+
+function setArmNewBone(on) {
+  armNewBone = on;
+  if (on) studio.setMode('bones');
+  if (el.btnNewBone) el.btnNewBone.classList.toggle('armed', on);
+  updateCanvasCursor();
+}
+
+function updateCanvasCursor() {
+  if (!el.canvas) return;
+  let cursor = 'default';
+  if (studio.mode === 'paint') cursor = 'crosshair';
+  else if (studio.mode === 'bones') cursor = armNewBone ? 'copy' : 'crosshair';
+  else cursor = 'grab';
+  el.canvas.style.cursor = cursor;
+}
+
+/* ------------------------------------------------------------------ */
+/* topbar                                                               */
+/* ------------------------------------------------------------------ */
+
+function buildTopbar() {
+  const bar = document.getElementById('studio-topbar');
+  bar.replaceChildren();
+
+  const left = document.createElement('div');
+  left.className = 'studio-topbar-group';
+  el.btnBack = button('◀ Voltar', 'btn btn-ghost btn-small', () => closeStudio());
+  el.projectName = document.createElement('span');
+  el.projectName.className = 'studio-project-name';
+  left.append(el.btnBack, el.projectName);
+
+  const animGroup = document.createElement('div');
+  animGroup.className = 'studio-topbar-group studio-anim-only';
+  const animLabel = document.createElement('span');
+  animLabel.className = 'studio-topbar-label';
+  animLabel.textContent = 'Animação';
+  el.animSelect = document.createElement('select');
+  el.animSelect.className = 'studio-anim-select';
+  el.animSelect.setAttribute('aria-label', 'Animação atual');
+  el.animSelect.addEventListener('change', async () => {
+    const id = el.animSelect.value;
+    if (!id || id === studio.currentAnimId) return;
+    try {
+      await studio.loadAnim(id);
+    } catch (err) {
+      toast(err.message);
+      updateTopbar();
+    }
+  });
+  el.btnNewAnim = button('+', 'btn btn-outline btn-small', async () => {
+    const name = window.prompt('Nome da nova animação:', 'nova-animacao');
+    if (!name) return;
+    try {
+      await studio.createAnim(name);
+      toast(`Animação "${slugify(name)}" criada.`, 'success');
+    } catch (err) {
+      toast(err.message);
+    }
+  }, 'Criar nova animação');
+  animGroup.append(animLabel, el.animSelect, el.btnNewAnim);
+
+  const playGroup = document.createElement('div');
+  playGroup.className = 'studio-topbar-group studio-anim-only';
+  el.btnPlay = button('▶', 'btn btn-small studio-btn-play', () => {
+    studio.setPlaying(!studio.playing);
+  }, 'Reproduzir / pausar (espaço)');
+  el.frameLabel = document.createElement('span');
+  el.frameLabel.className = 'studio-frame-label';
+  const fpsLabel = document.createElement('label');
+  fpsLabel.className = 'studio-field-inline';
+  const fpsText = document.createElement('span');
+  fpsText.textContent = 'FPS';
+  el.fpsInput = document.createElement('input');
+  el.fpsInput.type = 'number';
+  el.fpsInput.min = '1';
+  el.fpsInput.max = '30';
+  el.fpsInput.step = '1';
+  el.fpsInput.addEventListener('change', () => {
+    studio.applyAction({ type: 'anim-props', fps: parseInt(el.fpsInput.value, 10) });
+    updateTopbar();
+  });
+  fpsLabel.append(fpsText, el.fpsInput);
+  const lenLabel = document.createElement('label');
+  lenLabel.className = 'studio-field-inline';
+  const lenText = document.createElement('span');
+  lenText.textContent = 'Frames';
+  el.lengthInput = document.createElement('input');
+  el.lengthInput.type = 'number';
+  el.lengthInput.min = '1';
+  el.lengthInput.max = '64';
+  el.lengthInput.step = '1';
+  el.lengthInput.addEventListener('change', () => {
+    studio.applyAction({ type: 'anim-props', length: parseInt(el.lengthInput.value, 10) });
+    updateTopbar();
+  });
+  lenLabel.append(lenText, el.lengthInput);
+  playGroup.append(el.btnPlay, el.frameLabel, fpsLabel, lenLabel);
+
+  // A antiga toolbar de modos (Pose/Pintar/Bones) foi REMOVIDA: o modo agora é
+  // derivado da ÁREA ativa (Modelagem->paint, Rigging->bones, Animação->pose),
+  // controlada pelas abas em #studio-workspace-tabs.
+
+  const editGroup = document.createElement('div');
+  editGroup.className = 'studio-topbar-group';
+  el.btnUndo = button('↶', 'btn btn-small', () => studio.undo(), 'Desfazer (Ctrl+Z)');
+  el.btnRedo = button('↷', 'btn btn-small', () => studio.redo(), 'Refazer (Ctrl+Y)');
+  el.btnSave = button('Salvar', 'btn btn-primary btn-small studio-btn-save', saveAll,
+    'Salvar rig e animação');
+  el.btnExport = button('Exportar', 'btn btn-outline btn-small studio-anim-only', openExportModal,
+    'Exportar spritesheet da animação');
+  editGroup.append(el.btnUndo, el.btnRedo, el.btnSave, el.btnExport);
+
+  el.zoomLabel = document.createElement('span');
+  el.zoomLabel.className = 'studio-zoom-label';
+  el.zoomLabel.title = 'Zoom (roda do mouse; arraste com o botão do meio para mover)';
+  editGroup.appendChild(el.zoomLabel);
+
+  bar.append(left, animGroup, playGroup, editGroup);
+}
+
+/* ------------------------------------------------------------------ */
+/* abas de área (Modelagem · Rigging · Animação)                        */
+/* ------------------------------------------------------------------ */
+
+// modo interno derivado de cada área (state.mode continua existindo)
+const AREA_MODE = { modelagem: 'paint', rigging: 'bones', animacao: 'pose' };
+const AREA_KEY = 'spriteai:studio-area';
+let currentArea = 'animacao';
+
+function loadRememberedArea() {
+  try {
+    const a = sessionStorage.getItem(AREA_KEY);
+    if (a && AREA_MODE[a]) return a;
+  } catch (err) { /* sessionStorage indisponível — usa o padrão */ }
+  return 'animacao';
+}
+
+function buildWorkspaceTabs() {
+  const nav = document.getElementById('studio-workspace-tabs');
+  if (!nav) return;
+  nav.replaceChildren();
+  el.wsTabs = {};
+  const tabs = [
+    ['modelagem', 'Modelagem', 'Recortar o personagem em partes (pintar máscaras)'],
+    ['rigging', 'Rigging', 'Montar e ancorar o esqueleto na pose de descanso'],
+    ['animacao', 'Animação', 'Mover o rig no tempo (keyframes, timeline)'],
+  ];
+  for (const [area, label, title] of tabs) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'studio-ws-tab';
+    b.textContent = label;
+    b.title = title;
+    b.dataset.area = area;
+    b.setAttribute('role', 'tab');
+    b.addEventListener('click', () => setArea(area));
+    el.wsTabs[area] = b;
+    nav.appendChild(b);
+  }
+}
+
+/** Aplica visibilidade/estado da área ativa aos containers e abas. */
+function applyAreaVisibility(area) {
+  const section = el.section || document.getElementById('studio-section');
+  if (section) {
+    section.classList.remove('area-modelagem', 'area-rigging', 'area-animacao');
+    section.classList.add(`area-${area}`);
+  }
+  const wraps = {
+    modelagem: document.getElementById('ws-modelagem'),
+    rigging: document.getElementById('ws-rigging'),
+    animacao: document.getElementById('ws-animacao'),
+  };
+  for (const [name, node] of Object.entries(wraps)) {
+    if (!node) continue;
+    const active = name === area;
+    node.hidden = !active;
+    node.classList.toggle('active', active);
+  }
+  if (el.wsTabs) {
+    for (const [name, btn] of Object.entries(el.wsTabs)) {
+      const active = name === area;
+      btn.classList.toggle('selected', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+  }
+}
+
+/**
+ * Troca a ÁREA ativa do Estúdio (Modelagem/Rigging/Animação).
+ * Preserva projeto/rig/animação carregados — só muda a UI visível e o modo do
+ * canvas. state.mode é derivado da área. A escolha é lembrada por sessão.
+ */
+export function setArea(area, { remember = true } = {}) {
+  if (!AREA_MODE[area]) return;
+  currentArea = area;
+  if (remember) {
+    try { sessionStorage.setItem(AREA_KEY, area); } catch (err) { /* ignora */ }
+  }
+  applyAreaVisibility(area);
+  // fora de Rigging não se cria bone; fora de Animação, para o playback
+  if (area !== 'rigging') setArmNewBone(false);
+  if (area !== 'animacao') studio.setPlaying(false);
+  // o modo do canvas segue a área (troca handler de input + camadas desenhadas)
+  studio.setMode(AREA_MODE[area]);
+  updatePaintToolbar();
+  updateCanvasCursor();
+  resizeCanvas();
+  requestRender();
+}
+
+async function saveAll() {
+  el.btnSave.disabled = true;
+  try {
+    let saved = false;
+    if (studio.dirty.rig) {
+      await studio.saveRig();
+      saved = true;
+    }
+    if (studio.dirty.anim) {
+      await studio.saveAnim();
+      saved = true;
+    }
+    toast(saved ? 'Alterações salvas.' : 'Nada para salvar.', 'success');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    el.btnSave.disabled = false;
+    updateTopbar();
+    requestRender();
+  }
+}
+
+function updateTopbar() {
+  if (!built) return;
+  el.projectName.textContent = studio.project || '';
+
+  // seletor de animações
+  el.animSelect.replaceChildren();
+  if (studio.animations.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'sem animações';
+    el.animSelect.appendChild(opt);
+    el.animSelect.disabled = true;
+  } else {
+    el.animSelect.disabled = false;
+    for (const anim of studio.animations) {
+      const opt = document.createElement('option');
+      opt.value = anim.id;
+      opt.textContent = anim.name;
+      el.animSelect.appendChild(opt);
+    }
+    if (studio.currentAnimId) el.animSelect.value = studio.currentAnimId;
+  }
+
+  const hasAnim = Boolean(studio.currentAnim);
+  el.btnPlay.disabled = !hasAnim;
+  el.fpsInput.disabled = !hasAnim;
+  el.lengthInput.disabled = !hasAnim;
+  if (hasAnim) {
+    el.fpsInput.value = String(studio.currentAnim.fps);
+    el.lengthInput.value = String(studio.currentAnim.length);
+    el.frameLabel.textContent = `${studio.frame + 1}/${studio.currentAnim.length}`;
+  } else {
+    el.fpsInput.value = '';
+    el.lengthInput.value = '';
+    el.frameLabel.textContent = '–';
+  }
+  el.btnPlay.textContent = studio.playing ? '⏸' : '▶';
+
+  el.btnUndo.disabled = !studio.canUndo();
+  el.btnRedo.disabled = !studio.canRedo();
+
+  const dirty = studio.dirty.rig || studio.dirty.anim;
+  el.btnSave.classList.toggle('dirty', dirty);
+  el.btnSave.textContent = dirty ? 'Salvar •' : 'Salvar';
+  updateZoomLabel();
+}
+
+/* ------------------------------------------------------------------ */
+/* painel esquerdo — bones                                              */
+/* ------------------------------------------------------------------ */
+
+function buildBonesPanel() {
+  const panel = document.getElementById('studio-bones');
+  panel.replaceChildren();
+
+  const title = document.createElement('h3');
+  title.textContent = 'Bones';
+  el.bonesTree = document.createElement('div');
+  el.bonesTree.className = 'studio-bones-tree';
+
+  el.btnHumanoid = button('Rig base humanoide', 'btn btn-primary studio-btn-humanoid', () => {
+    if (studio.rig && studio.rig.bones.length > 0
+      && !window.confirm('Substituir o rig atual pelo rig base humanoide?')) return;
+    if (studio.seedHumanoidRig()) {
+      toast('Rig humanoide criado. Arraste as juntas para ajustar o esqueleto e salve para recortar as parts.', 'success');
+    }
+  });
+
+  const actions = document.createElement('div');
+  actions.className = 'studio-bones-actions';
+  el.btnNewBone = button('+ Novo bone', 'btn btn-outline btn-small', () => {
+    setArmNewBone(!armNewBone);
+    if (armNewBone) {
+      toast('Clique (e arraste) no canvas para posicionar o novo bone.', 'success');
+    }
+  }, 'Cria um bone filho do selecionado com clique no canvas');
+  el.btnRenameBone = button('Renomear', 'btn btn-small', () => {
+    const name = studio.selection.bone;
+    if (!name) return;
+    const to = window.prompt(`Novo nome para o bone "${name}":`, name);
+    if (!to || to === name) return;
+    studio.applyAction({ type: 'bone-rename', name, to });
+  });
+  el.btnDeleteBone = button('Excluir', 'btn btn-small studio-btn-danger', () => {
+    const name = studio.selection.bone;
+    if (!name) return;
+    if (!window.confirm(`Excluir o bone "${name}" e suas parts? Os filhos serão religados ao pai.`)) return;
+    studio.applyAction({ type: 'bone-del', name });
+  });
+  actions.append(el.btnNewBone, el.btnRenameBone, el.btnDeleteBone);
+
+  const reparentRow = document.createElement('label');
+  reparentRow.className = 'studio-field-inline studio-reparent';
+  const repText = document.createElement('span');
+  repText.textContent = 'Pai';
+  el.reparentSelect = document.createElement('select');
+  el.reparentSelect.setAttribute('aria-label', 'Novo pai do bone selecionado');
+  el.reparentSelect.addEventListener('change', () => {
+    const name = studio.selection.bone;
+    if (!name) return;
+    const parent = el.reparentSelect.value === '' ? null : el.reparentSelect.value;
+    const ok = studio.applyAction({ type: 'bone-move', name, parent });
+    if (!ok) toast('Não é possível criar ciclos na hierarquia.');
+    renderBonesPanel();
+  });
+  reparentRow.append(repText, el.reparentSelect);
+
+  panel.append(title, el.btnHumanoid, el.bonesTree, actions, reparentRow);
+}
+
+function renderBonesPanel() {
+  if (!built || !studio.rig) return;
+  const bones = studio.rig.bones;
+  const empty = bones.length === 0;
+  el.btnHumanoid.classList.toggle('hidden', !empty);
+  el.bonesTree.replaceChildren();
+
+  if (empty) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Nenhum bone ainda. Comece pelo rig humanoide ou crie bones no canvas.';
+    el.bonesTree.appendChild(hint);
+  } else {
+    const byParent = new Map();
+    const names = new Set(bones.map((b) => b.name));
+    for (const b of bones) {
+      const key = (b.parent != null && names.has(b.parent)) ? b.parent : null;
+      if (!byParent.has(key)) byParent.set(key, []);
+      byParent.get(key).push(b);
+    }
+    const addRows = (parentKey, depth) => {
+      for (const b of byParent.get(parentKey) || []) {
+        const row = button(b.name, 'studio-bone-row', () => {
+          const def = defaultPartOf(b.name);
+          studio.select(b.name, def ? def.name : null);
+        });
+        row.style.paddingLeft = `${8 + depth * 14}px`;
+        row.classList.toggle('selected', studio.selection.bone === b.name);
+        const partCount = studio.rig.parts.filter((p) => p.bone === b.name).length;
+        if (partCount > 0) {
+          const tag = document.createElement('span');
+          tag.className = 'studio-bone-count';
+          tag.textContent = String(partCount);
+          row.appendChild(tag);
+        }
+        el.bonesTree.appendChild(row);
+        if (depth < 32) addRows(b.name, depth + 1);
+      }
+    };
+    addRows(null, 0);
+  }
+
+  const sel = studio.selection.bone;
+  el.btnRenameBone.disabled = !sel;
+  el.btnDeleteBone.disabled = !sel;
+
+  el.reparentSelect.replaceChildren();
+  const optNone = document.createElement('option');
+  optNone.value = '';
+  optNone.textContent = '(raiz)';
+  el.reparentSelect.appendChild(optNone);
+  if (sel) {
+    const selBone = bones.find((b) => b.name === sel);
+    for (const b of bones) {
+      if (b.name === sel || studio._isDescendant(b.name, sel)) continue;
+      const opt = document.createElement('option');
+      opt.value = b.name;
+      opt.textContent = b.name;
+      el.reparentSelect.appendChild(opt);
+    }
+    el.reparentSelect.value = selBone && selBone.parent != null ? selBone.parent : '';
+    el.reparentSelect.disabled = false;
+  } else {
+    el.reparentSelect.disabled = true;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* painel direito — imagens + parts                                     */
+/* ------------------------------------------------------------------ */
+
+function buildRightPanel() {
+  // Painéis de Modelagem (coleção de imagens + parts + pincel). Vivem na área
+  // Modelagem (#ws-modelagem); a lista de animações (anim-io) fica em
+  // #studio-right, dentro da área Animação.
+  const panel = document.getElementById('ws-modelagem');
+  panel.replaceChildren();
+
+  const imgTitle = document.createElement('h3');
+  imgTitle.textContent = 'Imagens';
+  el.imagesList = document.createElement('div');
+  el.imagesList.className = 'studio-images-list';
+
+  const uploadBox = document.createElement('div');
+  uploadBox.className = 'studio-upload-box';
+  el.imageFile = document.createElement('input');
+  el.imageFile.type = 'file';
+  el.imageFile.accept = 'image/*';
+  el.imageFile.hidden = true;
+  const checkRow = document.createElement('div');
+  checkRow.className = 'studio-upload-checks';
+  const makeCheck = (label, checked) => {
+    const lab = document.createElement('label');
+    lab.className = 'check studio-check-small';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    const span = document.createElement('span');
+    span.textContent = label;
+    lab.append(input, span);
+    checkRow.appendChild(lab);
+    return input;
+  };
+  el.upFlipX = makeCheck('Espelhar X', false);
+  el.upFlipY = makeCheck('Espelhar Y', false);
+  el.upRemoveBg = makeCheck('Remover fundo', true);
+  el.btnUpload = button('+ Adicionar imagem', 'btn btn-outline btn-small', () => el.imageFile.click());
+  el.imageFile.addEventListener('change', async () => {
+    const file = el.imageFile.files && el.imageFile.files[0];
+    el.imageFile.value = '';
+    if (!file) return;
+    const name = window.prompt('Nome da imagem (ex.: costas, ataque):', '');
+    if (name === null) return;
+    el.btnUpload.disabled = true;
+    el.btnUpload.textContent = 'Enviando…';
+    try {
+      const entry = await studio.uploadImage(file, {
+        name,
+        removeBg: el.upRemoveBg.checked,
+        flipX: el.upFlipX.checked,
+        flipY: el.upFlipY.checked,
+      });
+      pickedImage = entry.id;
+      toast(`Imagem "${entry.id}" adicionada.`, 'success');
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      el.btnUpload.disabled = false;
+      el.btnUpload.textContent = '+ Adicionar imagem';
+      renderImagesPanel();
+    }
+  });
+  uploadBox.append(checkRow, el.btnUpload, el.imageFile);
+
+  const partsTitle = document.createElement('h3');
+  partsTitle.textContent = 'Parts do bone';
+  el.partsList = document.createElement('div');
+  el.partsList.className = 'studio-parts-list';
+  el.btnNewPart = button('+ Nova part', 'btn btn-outline btn-small', () => {
+    const bone = studio.selection.bone;
+    if (!bone) {
+      toast('Selecione um bone para criar uma part.');
+      return;
+    }
+    const name = window.prompt('Nome da nova part:', `${bone}-variante`);
+    if (!name) return;
+    const action = {
+      type: 'part-add',
+      part: { name, bone, source: pickedImage || 'base' },
+    };
+    if (studio.applyAction(action)) {
+      studio.select(bone, action.part.name);
+      studio.setMode('paint');
+      toast(`Part "${action.part.name}" criada — pinte a máscara sobre a imagem "${action.part.source}".`, 'success');
+    }
+  });
+
+  panel.append(imgTitle, el.imagesList, uploadBox, partsTitle, el.partsList, el.btnNewPart);
+}
+
+function renderImagesPanel() {
+  if (!built) return;
+  el.imagesList.replaceChildren();
+  for (const im of studio.images) {
+    const card = button('', 'studio-image-card', () => {
+      pickedImage = im.id;
+      renderImagesPanel();
+    });
+    card.classList.toggle('selected', pickedImage === im.id);
+    const imgEl = studio.imageEls[im.id];
+    if (imgEl) {
+      const thumb = imgEl.cloneNode();
+      thumb.className = 'studio-image-thumb';
+      thumb.alt = `Imagem ${im.id}`;
+      card.appendChild(thumb);
+    }
+    const label = document.createElement('span');
+    label.textContent = im.id;
+    card.appendChild(label);
+    el.imagesList.appendChild(card);
+  }
+}
+
+function renderPartsPanel() {
+  if (!built || !studio.rig) return;
+  el.partsList.replaceChildren();
+  const bone = studio.selection.bone;
+  if (!bone) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Selecione um bone para ver as variantes de part.';
+    el.partsList.appendChild(hint);
+    el.btnNewPart.disabled = true;
+    return;
+  }
+  el.btnNewPart.disabled = false;
+  const parts = studio.rig.parts.filter((p) => p.bone === bone);
+  if (parts.length === 0) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Este bone ainda não tem parts. Crie uma e pinte a máscara.';
+    el.partsList.appendChild(hint);
+  }
+  for (const part of parts) {
+    const row = document.createElement('div');
+    row.className = 'studio-part-row';
+    row.classList.toggle('selected', studio.selection.part === part.name);
+
+    const chip = document.createElement('span');
+    chip.className = 'studio-part-chip';
+    chip.style.background = partColor(studio.rig.parts.indexOf(part));
+
+    const pick = button(part.name, 'studio-part-name', () => {
+      studio.select(bone, part.name);
+    });
+    const srcTag = document.createElement('span');
+    srcTag.className = 'studio-part-src';
+    srcTag.textContent = part.source;
+
+    const btnDefault = button(part.default ? '★' : '☆', 'btn btn-ghost btn-small', () => {
+      if (!part.default) studio.applyAction({ type: 'part-default', name: part.name });
+    }, part.default ? 'Variante padrão' : 'Tornar variante padrão');
+    const btnDel = button('×', 'btn btn-ghost btn-small studio-btn-danger', () => {
+      if (!window.confirm(`Excluir a part "${part.name}"?`)) return;
+      studio.applyAction({ type: 'part-del', name: part.name });
+    }, 'Excluir part');
+
+    row.append(chip, pick, srcTag, btnDefault, btnDel);
+    el.partsList.appendChild(row);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* barra do pincel (modo Pintar)                                        */
+/* ------------------------------------------------------------------ */
+
+function buildPaintToolbar() {
+  const bar = document.createElement('div');
+  bar.className = 'studio-paint-toolbar hidden';
+  el.paintToolbar = bar;
+
+  el.btnBrush = button('Pincel', 'btn btn-small selected', () => {
+    painter.setTool('brush');
+    updatePaintToolbar();
+  }, 'Pincel (B)');
+  el.btnEraser = button('Borracha', 'btn btn-small', () => {
+    painter.setTool('eraser');
+    updatePaintToolbar();
+  }, 'Borracha (E)');
+
+  const sizeWrap = document.createElement('label');
+  sizeWrap.className = 'studio-brush-size';
+  const sizeText = document.createElement('span');
+  sizeText.textContent = 'Tamanho';
+  el.brushSlider = document.createElement('input');
+  el.brushSlider.type = 'range';
+  el.brushSlider.min = String(BRUSH_MIN);
+  el.brushSlider.max = String(BRUSH_MAX);
+  el.brushSlider.step = '1';
+  el.brushSlider.value = String(painter.brushSize);
+  el.brushSlider.setAttribute('aria-label', 'Tamanho do pincel');
+  el.brushSlider.addEventListener('input', () => {
+    painter.setBrushSize(Number(el.brushSlider.value));
+    updatePaintToolbar();
+    requestRender();
+  });
+  el.brushValue = document.createElement('span');
+  el.brushValue.className = 'studio-brush-value';
+  sizeWrap.append(sizeText, el.brushSlider, el.brushValue);
+
+  el.paintPartChip = document.createElement('span');
+  el.paintPartChip.className = 'studio-paint-part';
+
+  const hint = document.createElement('span');
+  hint.className = 'hint';
+  hint.textContent = 'Atalhos: [ e ] mudam o tamanho';
+
+  bar.append(el.btnBrush, el.btnEraser, sizeWrap, el.paintPartChip, hint);
+  el.canvasWrap.appendChild(bar);
+}
+
+function updatePaintToolbar() {
+  if (!built) return;
+  el.paintToolbar.classList.toggle('hidden', studio.mode !== 'paint');
+  el.btnBrush.classList.toggle('selected', painter.tool === 'brush');
+  el.btnEraser.classList.toggle('selected', painter.tool === 'eraser');
+  el.brushSlider.value = String(painter.brushSize);
+  el.brushValue.textContent = `${painter.brushSize}px`;
+  const partName = studio.selection.part;
+  if (partName && studio.rig) {
+    const idx = studio.rig.parts.findIndex((p) => p.name === partName);
+    el.paintPartChip.textContent = partName;
+    el.paintPartChip.style.borderColor = partColor(idx);
+    el.paintPartChip.classList.remove('hidden');
+  } else {
+    el.paintPartChip.textContent = 'nenhuma part selecionada';
+    el.paintPartChip.style.borderColor = 'transparent';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* módulos da frente B (timeline / anim-io)                             */
+/* ------------------------------------------------------------------ */
+
+async function loadCompanions() {
+  if (companionsLoaded) return;
+  companionsLoaded = true;
+  try {
+    timelineModule = await import('./timeline.js');
+    const init = timelineModule.init || timelineModule.initTimeline
+      || timelineModule.mount || timelineModule.default;
+    if (typeof init === 'function') init(studio);
+  } catch (err) {
+    console.warn('timeline.js indisponível:', err);
+    timelineModule = null;
+  }
+  try {
+    animIoModule = await import('./anim-io.js');
+    const init = animIoModule.init || animIoModule.initAnimIO
+      || animIoModule.mount || animIoModule.default;
+    if (typeof init === 'function') init(studio);
+  } catch (err) {
+    console.warn('anim-io.js indisponível:', err);
+    animIoModule = null;
+  }
+}
+
+function openExportModal() {
+  const m = animIoModule;
+  const fn = m && (m.openExportModal || m.showExportModal || m.openExport);
+  if (typeof fn === 'function') {
+    fn(studio);
+    return;
+  }
+  // fallback: evento no container do contrato (a frente B pode escutar)
+  const modal = document.getElementById('studio-export-modal');
+  const ev = new CustomEvent('studio-export-open', {
+    bubbles: true,
+    detail: { project: studio.project, anim: studio.currentAnimId },
+  });
+  (modal || document).dispatchEvent(ev);
+  if (!m) toast('Módulo de exportação ainda não está disponível.');
+}
+
+/* ------------------------------------------------------------------ */
+/* teclado                                                              */
+/* ------------------------------------------------------------------ */
+
+function onKeyDown(e) {
+  const section = document.getElementById('studio-section');
+  if (!section || section.classList.contains('hidden')) return;
+  if (isTyping(e.target)) return;
+
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    const key = e.key.toLowerCase();
+    if (key === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) studio.redo();
+      else studio.undo();
+      return;
+    }
+    if (key === 'y') {
+      e.preventDefault();
+      studio.redo();
+      return;
+    }
+  }
+  if (e.key === '[') {
+    painter.adjustBrush(1 / 1.25);
+    updatePaintToolbar();
+    requestRender();
+    return;
+  }
+  if (e.key === ']') {
+    painter.adjustBrush(1.25);
+    updatePaintToolbar();
+    requestRender();
+    return;
+  }
+  if (studio.mode === 'paint' && (e.key === 'b' || e.key === 'B')) {
+    painter.setTool('brush');
+    updatePaintToolbar();
+    return;
+  }
+  if (studio.mode === 'paint' && (e.key === 'e' || e.key === 'E')) {
+    painter.setTool('eraser');
+    updatePaintToolbar();
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (armNewBone) setArmNewBone(false);
+    else studio.select(null, null);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* montagem / abertura                                                  */
+/* ------------------------------------------------------------------ */
+
+function buildOnce() {
+  if (built) return;
+  built = true;
+
+  el.section = document.getElementById('studio-section');
+  el.canvasWrap = document.getElementById('studio-canvas-wrap');
+  el.canvas = document.getElementById('studio-canvas');
+
+  currentArea = loadRememberedArea();
+  buildTopbar();
+  buildWorkspaceTabs();
+  buildBonesPanel();
+  buildRightPanel();
+  buildPaintToolbar();
+
+  el.canvas.addEventListener('pointerdown', onPointerDown);
+  el.canvas.addEventListener('pointermove', onPointerMove);
+  el.canvas.addEventListener('pointerup', onPointerUp);
+  el.canvas.addEventListener('pointercancel', () => {
+    if (drag && drag.kind === 'paint') painter.cancel();
+    drag = null;
+    requestRender();
+  });
+  el.canvas.addEventListener('wheel', onWheel, { passive: false });
+  el.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('keydown', onKeyDown);
+
+  const ro = new ResizeObserver(() => resizeCanvas());
+  ro.observe(el.canvasWrap);
+
+  studio.on('open', () => {
+    view.fitted = false;
+    pickedImage = 'base';
+    alphaCache.clear();
+    painter.invalidateAll(); // máscaras tingidas do projeto anterior
+    setArmNewBone(false);
+    // studio.open() reseta mode para "pose"; reaplica a área lembrada para
+    // manter Modelagem/Rigging/Animação consistentes ao reabrir/trocar projeto
+    setArea(currentArea, { remember: false });
+    resizeCanvas();
+    fitView();
+    updateTopbar();
+    renderBonesPanel();
+    renderImagesPanel();
+    renderPartsPanel();
+    updatePaintToolbar();
+    updateCanvasCursor();
+    requestRender();
+  });
+  studio.on('change', () => {
+    alphaCache.clear(); // imagens de part podem ter sido recarregadas
+    updateTopbar();
+    renderBonesPanel();
+    renderImagesPanel();
+    renderPartsPanel();
+    updatePaintToolbar();
+    requestRender();
+  });
+  studio.on('selection', () => {
+    renderBonesPanel();
+    renderPartsPanel();
+    updatePaintToolbar();
+    requestRender();
+  });
+  studio.on('mode', () => {
+    updateTopbar();
+    updatePaintToolbar();
+    updateCanvasCursor();
+    if (studio.mode !== 'bones') setArmNewBone(false);
+    requestRender();
+  });
+  studio.on('frame', () => {
+    updateTopbar();
+    requestRender();
+  });
+  studio.on('playing', () => {
+    updateTopbar();
+  });
+}
+
+/** Abre o estúdio para um projeto (chamado pelo app.js). */
+export async function openStudio(projectSlug) {
+  buildOnce();
+  document.body.classList.add('studio-open');
+  el.section.classList.remove('hidden');
+  setArea(currentArea, { remember: false }); // evita flash da área errada
+  loadCompanions();
+  try {
+    await studio.open(projectSlug);
+  } catch (err) {
+    toast(err.message);
+  }
+  resizeCanvas();
+}
+
+/** Fecha o estúdio e devolve a página principal. */
+export function closeStudio() {
+  studio.setPlaying(false);
+  if (el.section) el.section.classList.add('hidden');
+  document.body.classList.remove('studio-open');
+  window.dispatchEvent(new CustomEvent('studio-closed', {
+    detail: { project: studio.project },
+  }));
+}

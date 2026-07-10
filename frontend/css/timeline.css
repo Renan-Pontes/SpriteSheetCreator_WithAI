@@ -1,0 +1,670 @@
+/* ============================================================
+   timeline.css — Estúdio: timeline, keyframes, painel de
+   animações, popover de swap, onion skin e modal de exportação.
+   Usa as variáveis de cor de style.css (tema escuro, accent violeta).
+   ============================================================ */
+
+/* ---------- container ---------- */
+#studio-timeline.tl {
+  --tl-cell: 22px;
+  --tl-row-h: 26px;
+  --tl-ruler-h: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  background: linear-gradient(180deg, var(--surface-2), var(--surface));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.7rem;
+  min-width: 0;
+}
+
+/* ---------- barra de transporte ---------- */
+.tl-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.tl-transport {
+  min-width: 2.4rem;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+.tl-play.playing {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.tl-counter {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  color: var(--accent-strong);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.25rem 0.55rem;
+  min-width: 4.5em;
+  text-align: center;
+}
+
+.tl-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+.tl-field input[type="number"] {
+  width: 4.4em;
+  padding: 0.3rem 0.45rem;
+  font-size: 0.82rem;
+}
+
+.tl-onion-check { font-size: 0.82rem; }
+
+.tl-hint {
+  margin-left: auto;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+/* ---------- grade ---------- */
+.tl-scroll {
+  overflow: auto;
+  max-height: 320px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.tl-empty { padding: 1rem; margin: 0; }
+
+.tl-body {
+  display: flex;
+  align-items: flex-start;
+  min-width: max-content;
+}
+
+/* coluna de rótulos (fixa à esquerda ao rolar) */
+.tl-labels {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-2);
+  border-right: 1px solid var(--border-strong);
+  min-width: 132px;
+  max-width: 190px;
+}
+
+.tl-label {
+  height: var(--tl-row-h);
+  line-height: var(--tl-row-h);
+  padding: 0 0.6rem;
+  font-size: 0.76rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border);
+}
+.tl-label.tl-corner {
+  height: var(--tl-ruler-h);
+  line-height: var(--tl-ruler-h);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--surface-2);
+}
+.tl-label-root { color: var(--success); font-weight: 600; }
+.tl-label-track { cursor: pointer; }
+.tl-label-track:hover { color: var(--accent-strong); background: var(--accent-soft); }
+.tl-label-track.selected {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.tl-label-swap {
+  color: var(--warning);
+  font-size: 0.68rem;
+  padding-left: 1.3rem;
+  opacity: 0.9;
+}
+
+/* área dos frames */
+.tl-frames {
+  position: relative;
+  flex: none;
+}
+
+.tl-ruler {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  height: var(--tl-ruler-h);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-strong);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+.tl-ruler-cell {
+  flex: none;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  line-height: var(--tl-ruler-h);
+  color: var(--muted);
+  border-right: 1px solid var(--border);
+}
+.tl-ruler-cell:hover { color: var(--accent-strong); background: var(--accent-soft); }
+
+.tl-row {
+  position: relative;
+  height: var(--tl-row-h);
+  border-bottom: 1px solid var(--border);
+  background-image:
+    repeating-linear-gradient(90deg,
+      transparent 0,
+      transparent calc(var(--tl-cell) - 1px),
+      var(--border) calc(var(--tl-cell) - 1px),
+      var(--border) var(--tl-cell));
+}
+.tl-row.selected { background-color: rgba(139, 92, 246, 0.07); }
+.tl-row-root { background-color: rgba(52, 211, 153, 0.045); }
+.tl-row-swap { background-color: rgba(251, 191, 36, 0.035); }
+
+/* playhead */
+.tl-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  background: rgba(139, 92, 246, 0.16);
+  border-left: 2px solid var(--accent);
+  pointer-events: none;
+}
+
+/* ---------- losangos de keyframe ---------- */
+.tl-key {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  background: var(--accent);
+  border: 1px solid var(--accent-strong);
+  border-radius: 2px;
+  cursor: grab;
+  z-index: 2;
+  transition: box-shadow 0.12s ease;
+  touch-action: none;
+}
+.tl-key:hover { box-shadow: 0 0 8px rgba(139, 92, 246, 0.8); }
+.tl-key.selected {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.55), 0 0 10px rgba(139, 92, 246, 0.9);
+}
+.tl-key.dragging { opacity: 0.75; cursor: grabbing; }
+
+.tl-key-root {
+  background: var(--success);
+  border-color: #6ee7b7;
+}
+.tl-key-root:hover { box-shadow: 0 0 8px rgba(52, 211, 153, 0.8); }
+.tl-key-swap {
+  background: var(--warning);
+  border-color: #fcd34d;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.tl-key-swap:hover { box-shadow: 0 0 8px rgba(251, 191, 36, 0.8); }
+
+/* ---------- popover de variante (swap) ---------- */
+.tl-popup {
+  position: fixed;
+  z-index: 130;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.6rem 0.7rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  min-width: 200px;
+}
+.tl-popup-title {
+  font-size: 0.72rem;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+.tl-popup select {
+  font-family: inherit;
+  font-size: 0.82rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 0.3rem 0.45rem;
+}
+.tl-popup-del { align-self: flex-start; color: var(--danger); }
+.tl-popup-del:hover:not(:disabled) { color: var(--danger); }
+
+/* ---------- onion skin ---------- */
+#studio-canvas-wrap { position: relative; }
+#studio-canvas-wrap > canvas#studio-canvas { position: relative; }
+#studio-onion-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+/* ---------- painel de animações (#studio-right) ---------- */
+.anim-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.8rem;
+  min-width: 0;
+}
+.anim-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.anim-panel-head h3 { margin: 0; }
+
+.anim-new-form {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+.anim-new-form input { flex: 1; min-width: 0; padding: 0.35rem 0.55rem; font-size: 0.85rem; }
+
+.anim-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.anim-item {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 0.3rem 0.4rem;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.anim-item:hover { border-color: var(--accent); }
+.anim-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.anim-item.renaming { gap: 0.4rem; }
+.anim-item.renaming input { flex: 1; min-width: 0; padding: 0.3rem 0.5rem; font-size: 0.85rem; }
+
+.anim-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  text-align: left;
+  font-family: inherit;
+  color: var(--text);
+  background: none;
+  border: none;
+  padding: 0.15rem 0.3rem;
+  cursor: pointer;
+}
+.anim-name {
+  font-weight: 600;
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.anim-item.active .anim-name { color: var(--accent-strong); }
+.anim-meta { color: var(--muted); font-size: 0.7rem; }
+
+.anim-icon-btn {
+  flex: none;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0.25rem 0.35rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.anim-icon-btn:hover { color: var(--accent-strong); background: var(--accent-soft); }
+.anim-icon-btn.anim-del:hover { color: var(--danger); background: var(--danger-soft); }
+
+.anim-panel-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
+}
+
+/* ---------- modal de exportação ---------- */
+#studio-export-modal.tl-modal {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+#studio-export-modal.tl-modal.open { display: flex; }
+
+.tl-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 5, 10, 0.65);
+  backdrop-filter: blur(3px);
+}
+
+.tl-modal-dialog {
+  position: relative;
+  z-index: 1;
+  width: min(720px, 94vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.tl-modal-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.tl-modal-head h3 { margin: 0; }
+.tl-modal-head .btn { margin-left: auto; }
+.tl-modal-anim { font-size: 0.9rem; font-weight: 600; }
+
+.tl-modal-fields {
+  display: flex;
+  align-items: flex-end;
+  gap: 1.1rem;
+  flex-wrap: wrap;
+}
+.tl-modal-fields .field { max-width: 200px; }
+
+.tl-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.tl-modal-result {
+  display: grid;
+  grid-template-columns: minmax(160px, 260px) 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+.tl-modal-result > * { min-width: 0; }
+.tl-modal-result > h3, .tl-modal-result > .downloads { grid-column: 1 / -1; }
+
+.tl-modal-gif-wrap {
+  padding: 0.6rem;
+  display: flex;
+  justify-content: center;
+}
+.tl-modal-gif-wrap img {
+  max-width: 100%;
+  max-height: 240px;
+  image-rendering: pixelated;
+}
+.tl-modal-sheet .sheet-wrap { padding: 0.6rem; overflow-x: auto; }
+.tl-modal-sheet img { display: block; max-width: none; height: auto; }
+
+/* ============================================================
+   EASING por keyframe (Parte 3.1) — formas/cores do losango.
+
+   CONTRATO DE CLASSES (timeline.js aplica, além de .tl-key-track /
+   .tl-key-root, UMA classe de easing ao losango, refletindo o campo
+   "ease" do keyframe do segmento que PARTE dele):
+     .ease-linear  (default; pode ser omitida)
+     .ease-in      (t³ — arranque lento)
+     .ease-out     (1-(1-t)³ — chegada lenta)
+     .ease-in-out  (suave nas duas pontas)
+     .ease-hold    (degrau — sem interpolação)
+   O seletor de easing é um popover (.tl-ease-popup) no mesmo padrão do
+   popover de swap. Enquanto timeline.js não emitir estas classes/DOM, os
+   estilos ficam dormentes (sem efeito) — ver retorno ao integrador.
+   ============================================================ */
+
+/* cor por easing (a forma-base continua o losango de .tl-key) */
+.tl-key.ease-in {
+  background: #38bdf8;                 /* ciano — acelera */
+  border-color: #7dd3fc;
+}
+.tl-key.ease-in:hover { box-shadow: 0 0 8px rgba(56, 189, 248, 0.8); }
+.tl-key.ease-out {
+  background: #34d399;                 /* verde — desacelera */
+  border-color: #6ee7b7;
+}
+.tl-key.ease-out:hover { box-shadow: 0 0 8px rgba(52, 211, 153, 0.8); }
+.tl-key.ease-in-out {
+  background: linear-gradient(135deg, #38bdf8 0 45%, #34d399 55% 100%);
+  border-color: #a5f3fc;
+}
+.tl-key.ease-in-out:hover { box-shadow: 0 0 8px rgba(45, 212, 191, 0.85); }
+/* hold = degrau: quadrado (sem rotação de 45°), tom âmbar */
+.tl-key.ease-hold {
+  transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: var(--warning);
+  border-color: #fcd34d;
+}
+.tl-key.ease-hold.selected,
+.tl-key.ease-in.selected,
+.tl-key.ease-out.selected,
+.tl-key.ease-in-out.selected {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.55), 0 0 10px rgba(139, 92, 246, 0.55);
+}
+
+/* popover de escolha de easing (reaproveita a base .tl-popup) */
+.tl-ease-popup .tl-ease-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.35rem;
+}
+.tl-ease-opt {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.78rem;
+  cursor: pointer;
+  text-align: left;
+}
+.tl-ease-opt:hover { border-color: var(--accent); background: var(--accent-soft); }
+.tl-ease-opt.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--accent-strong);
+}
+/* mini losango que ilustra cada easing dentro da opção */
+.tl-ease-swatch {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  transform: rotate(45deg);
+  border-radius: 2px;
+  background: var(--accent);
+  border: 1px solid var(--accent-strong);
+}
+.tl-ease-swatch.ease-in { background: #38bdf8; border-color: #7dd3fc; }
+.tl-ease-swatch.ease-out { background: #34d399; border-color: #6ee7b7; }
+.tl-ease-swatch.ease-in-out {
+  background: linear-gradient(135deg, #38bdf8 0 45%, #34d399 55% 100%);
+  border-color: #a5f3fc;
+}
+.tl-ease-swatch.ease-hold {
+  transform: none;
+  background: var(--warning);
+  border-color: #fcd34d;
+}
+
+/* ============================================================
+   LOOP REGION na régua (Parte 3.3) — dois marcadores in/out.
+
+   CONTRATO: timeline.js insere em .tl-frames:
+     .tl-loop-region              (faixa entre in e out; left/width em px)
+     .tl-loop-marker.in           (alça esquerda, arrastável)
+     .tl-loop-marker.out          (alça direita, arrastável)
+   Dormente até timeline.js emitir os elementos.
+   ============================================================ */
+.tl-loop-region {
+  position: absolute;
+  top: 0;
+  height: var(--tl-ruler-h);
+  z-index: 2;
+  background: rgba(139, 92, 246, 0.22);
+  border-top: 2px solid var(--accent);
+  pointer-events: none;
+}
+.tl-loop-region.full { bottom: 0; height: auto; background: rgba(139, 92, 246, 0.07); }
+.tl-loop-marker {
+  position: absolute;
+  top: 0;
+  width: 10px;
+  height: var(--tl-ruler-h);
+  z-index: 6;
+  background: var(--accent);
+  cursor: ew-resize;
+  touch-action: none;
+  opacity: 0.9;
+}
+.tl-loop-marker:hover { opacity: 1; box-shadow: 0 0 8px rgba(139, 92, 246, 0.9); }
+.tl-loop-marker.in { border-radius: 4px 0 0 4px; transform: translateX(-100%); }
+.tl-loop-marker.out { border-radius: 0 4px 4px 0; }
+.tl-loop-marker::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: 1px;
+}
+
+/* ============================================================
+   PIXEL ART — seção colapsável no formulário de geração (dona:
+   FRONTEND-WIRING/app.js) e, quando existir, no modal de export.
+   ============================================================ */
+.pixelart-section {
+  margin-top: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.pixelart-section.open { border-color: var(--accent); }
+.pixelart-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.65rem 0.85rem;
+  background: none;
+  border: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pixelart-toggle:hover { color: var(--accent-strong); }
+.pixelart-chevron { transition: transform 0.18s ease; color: var(--muted); }
+.pixelart-section.open .pixelart-chevron { transform: rotate(90deg); color: var(--accent-strong); }
+
+.pixelart-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 240px);
+  gap: 1rem;
+  padding: 0.2rem 0.85rem 0.9rem;
+  align-items: start;
+}
+.pixelart-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+}
+.pixelart-controls .field { gap: 0.3rem; }
+.pixelart-dither { font-size: 0.85rem; }
+.pixelart-value { font-family: var(--mono); color: var(--accent-strong); }
+
+.pixelart-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 120px;
+  padding: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.pixelart-preview {
+  max-width: 100%;
+  max-height: 220px;
+  image-rendering: pixelated;
+  border-radius: 4px;
+}
+.pixelart-preview-hint {
+  text-align: center;
+  font-size: 0.72rem;
+  margin: 0;
+}
+
+/* campo "Identidade (LoRA)" — herda .field; só um detalhe do hint */
+.lora-identity-hint { font-size: 0.72rem; }
+
+/* espaço para uma sub-seção de pixel art dentro do modal de export, caso o
+   anim-io passe a emiti-la (mesmas classes .pixelart-*) */
+.tl-modal-fields .pixelart-section { flex-basis: 100%; margin-top: 0.4rem; }
+
+/* ---------- responsivo ---------- */
+@media (max-width: 860px) {
+  .tl-hint { display: none; }
+  .tl-modal-result { grid-template-columns: 1fr; }
+  .pixelart-body { grid-template-columns: 1fr; }
+}

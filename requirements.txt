@@ -1,0 +1,12 @@
+# Modo IA completo — inclui as dependências básicas + pacotes de geração
+-r requirements-core.txt
+
+torch>=2.2
+diffusers>=0.27
+transformers>=4.38
+accelerate>=0.27
+safetensors>=0.4
+peft>=0.9
+huggingface_hub>=0.21
+rembg>=2.0.55
+onnxruntime>=1.17

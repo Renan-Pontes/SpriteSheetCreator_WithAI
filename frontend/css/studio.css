@@ -1,0 +1,562 @@
+/* ============================================================
+   studio.css — Estúdio de Rig & Animação (frente A)
+   Layout: topbar / bones | canvas | direita / timeline (B)
+   + estilos da integração no app (variações, flip, cancelar)
+   ============================================================ */
+
+/* ---------- estúdio em tela cheia ---------- */
+#studio-section {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  background-image:
+    linear-gradient(var(--bg-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--bg-grid) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+#studio-section.hidden { display: none !important; }
+
+body.studio-open { overflow: hidden; }
+body.studio-open .app-header,
+body.studio-open main,
+body.studio-open .app-footer { display: none; }
+
+/* ---------- topbar ---------- */
+#studio-topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0.9rem;
+  background: rgba(20, 20, 31, 0.92);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.studio-topbar-group {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.studio-topbar-label {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.studio-project-name {
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: var(--accent-strong);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-anim-select {
+  min-width: 140px;
+  max-width: 200px;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.85rem;
+}
+
+.studio-field-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.studio-field-inline input[type="number"] {
+  width: 60px;
+  padding: 0.3rem 0.4rem;
+  font-size: 0.82rem;
+}
+
+.studio-frame-label {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--accent-strong);
+  min-width: 3.5ch;
+  text-align: center;
+}
+
+.studio-btn-play { min-width: 42px; }
+
+/* grupos do topbar exclusivos da área Animação (a área define as ferramentas) */
+#studio-section:not(.area-animacao) .studio-anim-only { display: none !important; }
+
+.studio-btn-save.dirty {
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.55);
+}
+
+.studio-zoom-label {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--muted);
+  min-width: 4ch;
+  text-align: right;
+}
+
+/* ---------- abas de área (Modelagem · Rigging · Animação) ---------- */
+#studio-workspace-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+  padding: 0.35rem 0.9rem 0;
+  background: rgba(20, 20, 31, 0.92);
+  border-bottom: 1px solid var(--border-strong);
+}
+.studio-ws-tab {
+  appearance: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  padding: 0.5rem 1.15rem;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.studio-ws-tab:hover { color: var(--text); background: var(--surface-2); }
+.studio-ws-tab.selected {
+  color: var(--accent-strong);
+  background: var(--surface);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+/* ---------- corpo (sidebar da área ativa + canvas central) ---------- */
+.studio-main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* wrappers de área: só um visível por vez (hidden/.active) */
+.studio-ws {
+  flex: none;
+  width: 250px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.8rem 0.7rem;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.studio-ws.studio-ws-right {
+  border-right: none;
+  border-left: 1px solid var(--border);
+}
+.studio-ws[hidden] { display: none !important; }
+/* filhos mantêm a altura natural; o WRAPPER rola (evita colapso/sobreposição
+   quando há vários painéis empilhados, ex.: anim list + LoRA na Animação) */
+.studio-ws > * { flex: none; }
+
+/* painéis internos herdam o frame do wrapper (sem moldura própria) */
+#studio-bones,
+#studio-right {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.studio-ws h3 { margin: 0.2rem 0 0.1rem; font-size: 0.78rem; }
+
+/* banner (Rigging) e aviso (Animação) por área */
+.studio-ws-banner,
+.studio-ws-note {
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  border-radius: var(--radius-sm);
+}
+.studio-ws-banner {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border: 1px solid rgba(139, 92, 246, 0.4);
+  font-weight: 600;
+}
+.studio-ws-note {
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.studio-ws-note strong { color: var(--accent-strong); }
+
+/* painel LoRA (conteúdo montado por lora.js) — separador quando preenchido */
+#lora-panel:not(:empty) {
+  border-top: 1px solid var(--border);
+  padding-top: 0.6rem;
+}
+
+/* árvore de bones */
+.studio-bones-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 60px;
+}
+.studio-bone-row {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0.28rem 0.5rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.studio-bone-row:hover { background: var(--surface-2); border-color: var(--border); }
+.studio-bone-row.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+.studio-bone-count {
+  margin-left: auto;
+  font-size: 0.65rem;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 0 0.4em;
+}
+
+.studio-bones-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.studio-btn-humanoid { width: 100%; }
+.studio-btn-danger { color: var(--danger); }
+.studio-btn-danger:hover:not(:disabled) { border-color: var(--danger); }
+
+.studio-reparent select { flex: 1; padding: 0.3rem 0.4rem; font-size: 0.8rem; }
+
+/* ---------- canvas central ---------- */
+#studio-canvas-wrap {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  --c1: #101019;
+  --c2: #161624;
+  background-image: conic-gradient(var(--c2) 25%, var(--c1) 25% 50%, var(--c2) 50% 75%, var(--c1) 75%);
+  background-size: 20px 20px;
+}
+#studio-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* barra do pincel */
+.studio-paint-toolbar {
+  position: absolute;
+  top: 0.6rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  max-width: calc(100% - 1.5rem);
+  padding: 0.4rem 0.7rem;
+  background: rgba(20, 20, 31, 0.92);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+}
+.studio-brush-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.studio-brush-size input[type="range"] { width: 110px; accent-color: var(--accent); }
+.studio-brush-value {
+  font-family: var(--mono);
+  color: var(--accent-strong);
+  min-width: 4ch;
+}
+.studio-paint-part {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text);
+  border: 2px solid transparent;
+  border-radius: 6px;
+  padding: 0.1rem 0.5rem;
+  background: var(--surface-2);
+}
+
+/* botões armados (novo bone) */
+.btn.armed {
+  background: var(--success-soft);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+/* ---------- imagens (painel direito) ---------- */
+.studio-images-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.45rem;
+}
+.studio-image-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.4rem;
+  font-size: 0.72rem;
+  font-family: var(--mono);
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  overflow: hidden;
+}
+.studio-image-card:hover { border-color: var(--accent); }
+.studio-image-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.studio-image-card span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-image-thumb {
+  width: 100%;
+  height: 64px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: var(--surface);
+  border-radius: 6px;
+}
+
+.studio-upload-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+.studio-upload-checks { display: flex; flex-wrap: wrap; gap: 0.3rem 0.8rem; }
+.studio-check-small { font-size: 0.75rem; }
+.studio-check-small input[type="checkbox"] { width: 14px; height: 14px; }
+
+/* ---------- parts (painel direito) ---------- */
+.studio-parts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-height: 40px;
+}
+.studio-part-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.studio-part-row.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.studio-part-chip {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.studio-part-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--text);
+  background: none;
+  border: none;
+  padding: 0.1rem 0.15rem;
+  cursor: pointer;
+}
+.studio-part-src {
+  font-size: 0.65rem;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.studio-part-row .btn-small { padding: 0.1rem 0.4rem; font-size: 0.8rem; }
+
+/* ---------- timeline / modal (containers da frente B) ---------- */
+#studio-timeline {
+  flex: none;
+  min-height: 40px;
+  max-height: 40vh;
+  overflow: auto;
+  background: var(--surface);
+  border-top: 1px solid var(--border-strong);
+}
+/* a timeline pertence à área Animação — oculta nas demais */
+#studio-section:not(.area-animacao) #studio-timeline { display: none !important; }
+
+#studio-export-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 5, 10, 0.7);
+}
+#studio-export-modal.hidden { display: none !important; }
+#studio-export-modal:empty { display: none; }
+
+/* ---------- responsivo ---------- */
+@media (max-width: 900px) {
+  .studio-ws { width: 210px; }
+}
+@media (max-width: 680px) {
+  .studio-main { flex-direction: column; overflow-y: auto; }
+  .studio-ws {
+    width: 100%;
+    max-height: 34vh;
+    border: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .studio-ws.studio-ws-right { border-left: none; }
+  #studio-canvas-wrap { min-height: 45vh; }
+  #studio-workspace-tabs { padding: 0.35rem 0.5rem 0; }
+  .studio-ws-tab { padding: 0.45rem 0.7rem; font-size: 0.78rem; }
+}
+
+/* ============================================================
+   Integração no app principal (geração/galeria) — frente A
+   ============================================================ */
+
+/* fidelidade (slider) */
+.fidelity-field input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+.fidelity-value {
+  font-family: var(--mono);
+  color: var(--accent-strong);
+  font-size: 0.8rem;
+  min-width: 4ch;
+  display: inline-block;
+}
+.fidelity-hint { margin-top: 0.15rem; }
+
+/* botões de espelhar no upload */
+.upload-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.btn-flip.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+#upload-preview.flip-x { transform: scaleX(-1); }
+#upload-preview.flip-y { transform: scaleY(-1); }
+#upload-preview.flip-x.flip-y { transform: scale(-1, -1); }
+
+/* linha de ações de geração */
+.generate-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+/* progresso com cancelar */
+.progress-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.progress-row .progress-bar { flex: 1; }
+
+/* variações */
+.variations-grid {
+  margin-top: 1rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.75rem;
+}
+.variation-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  align-items: center;
+}
+.variation-card img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  image-rendering: pixelated;
+  border-radius: 6px;
+  background: var(--surface);
+}
+.variation-seed {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+/* cards de projeto com ações */
+.project-card { position: relative; }
+.project-actions {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.2rem;
+}
+.project-actions .btn { flex: 1; padding: 0.25rem 0.4rem; font-size: 0.72rem; }
+.project-actions .btn-danger-soft { color: var(--danger); }
+.project-actions .btn-danger-soft:hover:not(:disabled) { border-color: var(--danger); box-shadow: none; }
+
+/* cabeçalho do resultado com ação de estúdio */
+.result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.6rem;
+}
+.result-head h2 { margin: 0; }
