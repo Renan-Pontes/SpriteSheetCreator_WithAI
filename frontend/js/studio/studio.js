@@ -396,6 +396,24 @@ function renderBonesMode(ctx) {
   }
 
   ctx.save();
+  const byName = new Map(studio.rig.bones.map((b) => [b.name, b]));
+  // Conectores pai->filho: quando a base de um bone não coincide com a ponta
+  // do pai (braços no ombro, coxas no quadril), desenha o "elo" que liga a
+  // cadeia — assim o esqueleto lê como uma estrutura conectada, não solta.
+  ctx.lineWidth = 2 / view.scale;
+  ctx.strokeStyle = 'rgba(139, 92, 246, 0.55)';
+  for (const bone of studio.rig.bones) {
+    if (!bone.parent) continue;
+    const parent = byName.get(bone.parent);
+    if (!parent) continue;
+    const g = boneDisplayGeom(bone);
+    const pg = boneDisplayGeom(parent);
+    if (Math.hypot(g.x - pg.ex, g.y - pg.ey) <= 0.5) continue; // já conectado
+    ctx.beginPath();
+    ctx.moveTo(pg.ex, pg.ey);
+    ctx.lineTo(g.x, g.y);
+    ctx.stroke();
+  }
   for (const bone of studio.rig.bones) {
     const g = boneDisplayGeom(bone);
     const selected = studio.selection.bone === bone.name;
